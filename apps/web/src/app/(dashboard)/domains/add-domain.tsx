@@ -60,6 +60,8 @@ export default function AddDomain() {
   const singleRegion = regions.length === 1 ? regions[0] : undefined;
 
   function onDomainAdd(values: z.infer<typeof domainSchema>) {
+    if (addDomainMutation.isPending || addDomainMutation.isSuccess) return;
+
     if (!tldts.getDomain(values.domain)) {
       form.setError(
         "domain",
@@ -100,11 +102,9 @@ export default function AddDomain() {
   const isLoading = regionQuery.isLoading || limitsQuery.isLoading;
   const availabilityError = regionQuery.isError
     ? "Sending regions couldn't be loaded. Refresh and try again."
-    : limitsQuery.isError
-      ? "Your domain limit couldn't be loaded. Refresh and try again."
-      : !isLoading && regions.length === 0
-        ? "No sending region is configured. Ask your administrator to configure SES."
-        : null;
+    : !isLoading && regions.length === 0
+      ? "No sending region is configured. Ask your administrator to configure SES."
+      : null;
 
   return (
     <div className="grid items-start gap-8 min-[1100px]:grid-cols-2 min-[1100px]:gap-12 xl:gap-16">
@@ -235,7 +235,10 @@ export default function AddDomain() {
             className="h-8 gap-1 rounded-xl px-3 motion-safe:active:scale-[0.98]"
             type="submit"
             disabled={
-              addDomainMutation.isPending || isLoading || !!availabilityError
+              addDomainMutation.isPending ||
+              addDomainMutation.isSuccess ||
+              isLoading ||
+              !!availabilityError
             }
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
