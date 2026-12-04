@@ -6,3 +6,44 @@
 @source "../../../../packages/lib/src/**/*.{js,jsx,ts,tsx,mdx}";
 
 @import "@usesend/ui/styles/globals.css";
+
+@layer base {
+  body:has(.usesend-dashboard) {
+    --background: 0 0% 100%;
+    --foreground: 0 0% 9%;
+    --card: 0 0% 100%;
+    --card-foreground: var(--foreground);
+    --popover: var(--background);
+    --popover-foreground: var(--foreground);
+    --primary: var(--foreground);
+    --primary-foreground: var(--background);
+    --secondary: 0 0% 96%;
+    --secondary-foreground: var(--foreground);
+    --muted: var(--secondary);
+    --muted-foreground: 0 0% 40%;
+    --accent: var(--secondary);
+    --accent-foreground: var(--foreground);
+    --border: 0 0% 89%;
+    --input: var(--border);
+    --ring: 213 85% 52%;
+    --sidebar-background: var(--background);
+    --sidebar-foreground: var(--muted-foreground);
+    --sidebar-primary: var(--primary);
+    --sidebar-primary-foreground: var(--primary-foreground);
+    --sidebar-accent: var(--accent);
+    --sidebar-accent-foreground: var(--foreground);
+    --sidebar-border: var(--border);
+    --sidebar-ring: var(--ring);
+  }
+
+  .dark body:has(.usesend-dashboard) {
+    --background: 0 0% 0%;
+    --foreground: 0 0% 94%;
+    --card: 0 0% 4%;
+    --popover: 0 0% 7%;
+    --secondary: 0 0% 9%;
+    --muted-foreground: 0 0% 65%;
+    --border: 0 0% 15%;
+    --ring: 213 90% 65%;
+  }
+}

@@ -8,6 +8,7 @@ import {
   Globe,
   LayoutTemplate,
   Mail,
+  Send,
   Server,
   Volume2,
   BookOpenText,
@@ -127,36 +128,61 @@ export function AppSidebar() {
   const showFeedback = isCloud();
 
   const pathname = usePathname();
+  const isCurrent = (url: string) =>
+    pathname === url || pathname?.startsWith(`${url}/`);
 
   return (
-    <Sidebar collapsible="icon" variant="sidebar">
-      <SidebarHeader>
-        <SidebarGroupLabel>
-          <div className="flex items-center gap-2">
-            <span className="text-lg font-semibold text-foreground font-mono">
-              useSend
-            </span>
-            <Badge variant="outline">Beta</Badge>
-          </div>
-        </SidebarGroupLabel>
+    <Sidebar
+      collapsible="icon"
+      variant="sidebar"
+      className="border-sidebar-border"
+    >
+      <SidebarHeader className="px-3 py-4 group-data-[collapsible=icon]:px-2">
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              asChild
+              size="lg"
+              tooltip="useSend"
+              className="gap-3 px-2"
+            >
+              <Link href="/dashboard" aria-label="useSend dashboard">
+                <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-secondary text-foreground">
+                  <Send className="size-4" aria-hidden="true" />
+                </span>
+                <span className="font-semibold text-foreground">useSend</span>
+                <Badge
+                  variant="outline"
+                  className="ml-auto bg-secondary text-muted-foreground"
+                >
+                  Beta
+                </Badge>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
       </SidebarHeader>
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>
+      <SidebarContent className="gap-0 px-3 group-data-[collapsible=icon]:px-0">
+        <SidebarGroup className="px-0 pb-4">
+          <SidebarGroupLabel className="sr-only">
             <span>General</span>
           </SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               {generalItems.map((item) => {
-                const isActive = pathname?.startsWith(item.url);
+                const isActive = isCurrent(item.url);
                 return (
                   <SidebarMenuItem key={item.title}>
                     <SidebarMenuButton
                       asChild
                       tooltip={item.title}
                       isActive={isActive}
+                      className="h-9 gap-3 rounded-lg px-2.5"
                     >
-                      <Link href={item.url}>
+                      <Link
+                        href={item.url}
+                        aria-current={pathname === item.url ? "page" : undefined}
+                      >
                         <item.icon />
                         <span>{item.title}</span>
                       </Link>
@@ -167,23 +193,26 @@ export function AppSidebar() {
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>
+        <SidebarGroup className="border-t border-sidebar-border px-0 py-4">
+          <SidebarGroupLabel className="sr-only">
             <span>Marketing</span>
           </SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               {marketingItems.map((item) => {
-                const isActive = pathname?.startsWith(item.url);
+                const isActive = isCurrent(item.url);
                 return (
                   <SidebarMenuItem key={item.title}>
                     <SidebarMenuButton
                       asChild
                       tooltip={item.title}
                       isActive={isActive}
-                      className="text-sidebar-foreground"
+                      className="h-9 gap-3 rounded-lg px-2.5"
                     >
-                      <Link href={item.url}>
+                      <Link
+                        href={item.url}
+                        aria-current={pathname === item.url ? "page" : undefined}
+                      >
                         <item.icon />
                         <span>{item.title}</span>
                       </Link>
@@ -194,14 +223,14 @@ export function AppSidebar() {
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>
+        <SidebarGroup className="border-t border-sidebar-border px-0 py-4">
+          <SidebarGroupLabel className="sr-only">
             <span>Settings</span>
           </SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               {settingsItems.map((item) => {
-                const isActive = pathname?.startsWith(item.url);
+                const isActive = isCurrent(item.url);
 
                 if (item.isAdmin && !session?.user.isAdmin) {
                   return null;
@@ -212,8 +241,12 @@ export function AppSidebar() {
                       asChild
                       tooltip={item.title}
                       isActive={isActive}
+                      className="h-9 gap-3 rounded-lg px-2.5"
                     >
-                      <Link href={item.url}>
+                      <Link
+                        href={item.url}
+                        aria-current={pathname === item.url ? "page" : undefined}
+                      >
                         <item.icon />
                         <span>{item.title}</span>
                       </Link>
@@ -225,7 +258,7 @@ export function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter>
+      <SidebarFooter className="border-t border-sidebar-border px-3 py-3 group-data-[collapsible=icon]:px-2">
         <SidebarGroupContent>
           <SidebarMenu>
             {showFeedback ? (

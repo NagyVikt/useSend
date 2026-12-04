@@ -6,42 +6,30 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@usesend/ui/src/sidebar";
-import { useIsMobile } from "@usesend/ui/src/hooks/use-mobile";
 import { UpgradeModal } from "~/components/payments/UpgradeModal";
 import { SendingStatusBanner } from "~/components/SendingStatusBanner";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 
 export function DashboardLayout({ children }: { children: React.ReactNode }) {
-  const isMobile = useIsMobile();
   const pathname = usePathname();
-  const mainRef = useRef<HTMLElement>(null);
-
   useEffect(() => {
-    if (mainRef.current) {
-      mainRef.current.scrollLeft = 0;
-    }
-
-    window.scrollTo({ left: 0 });
-    document.documentElement.scrollLeft = 0;
-    document.body.scrollLeft = 0;
+    window.scrollTo({ top: 0, left: 0 });
   }, [pathname]);
 
   return (
-    <div className="h-full bg-sidebar-background">
-      <SidebarProvider>
+    <div className="usesend-dashboard min-h-svh bg-background text-foreground">
+      <SidebarProvider className="[--sidebar-width:15rem]">
         <AppSidebar />
-        <SidebarInset className="min-w-0">
-          <main
-            ref={mainRef}
-            className="h-full flex-1 overflow-y-auto overflow-x-hidden p-4 xl:px-40"
-          >
-            {isMobile ? (
-              <SidebarTrigger className="h-5 w-5 text-muted-foreground" />
-            ) : null}
+        <SidebarInset>
+          <div className="sticky top-0 z-10 flex min-h-14 items-center gap-2 border-b bg-background px-4 md:hidden">
+            <SidebarTrigger aria-label="Toggle navigation" />
+            <span className="text-sm font-semibold">useSend</span>
+          </div>
+          <div className="mx-auto w-full max-w-[74rem] flex-1 px-4 py-8 sm:px-8 lg:px-12 lg:py-12">
             <SendingStatusBanner />
             {children}
-          </main>
+          </div>
         </SidebarInset>
       </SidebarProvider>
       <UpgradeModal />
