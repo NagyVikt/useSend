@@ -90,13 +90,13 @@ export function ReputationMetrics({ days, domain }: ReputationMetricsProps) {
 
   return (
     <TooltipProvider>
-      <div className="flex flex-col sm:flex-row gap-10 w-full">
-        <div className="w-full sm:w-1/2 border rounded-xl shadow p-4">
+      <div className="grid w-full gap-3 md:grid-cols-2">
+        <div className="min-w-0 rounded-xl border bg-card p-4">
           <div className="flex justify-between">
             <div className=" flex items-center gap-2">
-              <div className="text-muted-foreground font-mono">Bounce Rate</div>
+              <div className="text-sm font-medium">Bounce rate</div>
               <Tooltip>
-                <TooltipTrigger>
+                <TooltipTrigger aria-label="About bounce rate">
                   <InfoIcon className=" h-3.5  w-3.5 text-muted-foreground" />
                 </TooltipTrigger>
                 <TooltipContent className="w-[300px]">
@@ -108,7 +108,7 @@ export function ReputationMetrics({ days, domain }: ReputationMetricsProps) {
             <div></div>
           </div>
           <div className="flex items-baseline gap-4">
-            <div className="text-2xl mt-2 font-mono">
+            <div className="mt-2 text-2xl font-semibold tabular-nums">
               {metrics?.bounceRate.toFixed(2)}%
             </div>
             <StatusBadge status={bounceStatus} />
@@ -240,13 +240,11 @@ export function ReputationMetrics({ days, domain }: ReputationMetricsProps) {
             </BarChart>
           </ResponsiveContainer>
         </div>
-        <div className="w-full sm:w-1/2 border rounded-xl shadow p-4">
+        <div className="min-w-0 rounded-xl border bg-card p-4">
           <div className=" flex items-center gap-2">
-            <div className=" text-muted-foreground font-mono">
-              Complaint Rate
-            </div>
+            <div className="text-sm font-medium">Complaint rate</div>
             <Tooltip>
-              <TooltipTrigger>
+              <TooltipTrigger aria-label="About complaint rate">
                 <InfoIcon className=" h-3.5 w-3.5 text-muted-foreground" />
               </TooltipTrigger>
               <TooltipContent className="w-[300px]">
@@ -256,7 +254,7 @@ export function ReputationMetrics({ days, domain }: ReputationMetricsProps) {
             </Tooltip>
           </div>
           <div className="flex items-baseline gap-4">
-            <div className="text-2xl mt-2 font-mono">
+            <div className="mt-2 text-2xl font-semibold tabular-nums">
               {metrics?.complaintRate.toFixed(2)}%
             </div>
             <StatusBadge status={complaintStatus} />
