@@ -9,20 +9,12 @@ import {
 import { UpgradeModal } from "~/components/payments/UpgradeModal";
 import { SendingStatusBanner } from "~/components/SendingStatusBanner";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 
 export function DashboardLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const mainRef = useRef<HTMLDivElement>(null);
-
   useEffect(() => {
-    if (mainRef.current) {
-      mainRef.current.scrollLeft = 0;
-    }
-
-    window.scrollTo({ left: 0 });
-    document.documentElement.scrollLeft = 0;
-    document.body.scrollLeft = 0;
+    window.scrollTo({ top: 0, left: 0 });
   }, [pathname]);
 
   return (
@@ -34,10 +26,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
             <SidebarTrigger aria-label="Toggle navigation" />
             <span className="text-sm font-semibold">useSend</span>
           </div>
-          <div
-            ref={mainRef}
-            className="mx-auto w-full max-w-[74rem] flex-1 px-4 py-8 sm:px-8 lg:px-12 lg:py-12"
-          >
+          <div className="mx-auto w-full max-w-[74rem] flex-1 px-4 py-8 sm:px-8 lg:px-12 lg:py-12">
             <SendingStatusBanner />
             {children}
           </div>
