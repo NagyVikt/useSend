@@ -1,14 +1,7 @@
 "use client";
 
+import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "@usesend/ui/src/button";
-import { Input } from "@usesend/ui/src/input";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@usesend/ui/src/dialog";
 import {
   Form,
   FormControl,
@@ -18,15 +11,12 @@ import {
   FormLabel,
   FormMessage,
 } from "@usesend/ui/src/form";
-
-import { api } from "~/trpc/react";
-import { useEffect, useState } from "react";
-import { Plus } from "lucide-react";
-import { useRouter } from "next/navigation";
-import * as tldts from "tldts";
-import { z } from "zod";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
+import { Input } from "@usesend/ui/src/input";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@usesend/ui/src/popover";
 import {
   Select,
   SelectContent,
@@ -35,185 +25,270 @@ import {
   SelectValue,
 } from "@usesend/ui/src/select";
 import { toast } from "@usesend/ui/src/toaster";
-import { useUpgradeModalStore } from "~/store/upgradeModalStore";
+import { ChevronDown, ChevronRight, Lightbulb, Plus } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useForm, useWatch } from "react-hook-form";
+import * as tldts from "tldts";
+import { z } from "zod";
 import { LimitReason } from "~/lib/constants/plans";
+import { useUpgradeModalStore } from "~/store/upgradeModalStore";
+import { api } from "~/trpc/react";
 
 const domainSchema = z.object({
+  domain: z.string().trim().min(1, "Domain is required"),
   region: z.string().optional(),
-  domain: z.string({ required_error: "Domain is required" }).min(1, {
-    message: "Domain is required",
-  }),
 });
 
-export default function AddDomain() {
-  const [open, setOpen] = useState(false);
+const domainTip =
+  "Use subdomains to separate transactional and marketing email.";
 
+export default function AddDomain() {
   const regionQuery = api.domain.getAvailableRegions.useQuery();
   const limitsQuery = api.limits.get.useQuery({ type: LimitReason.DOMAIN });
-
-  const { openModal } = useUpgradeModalStore((s) => s.action);
-
   const addDomainMutation = api.domain.createDomain.useMutation();
-
-  const domainForm = useForm<z.infer<typeof domainSchema>>({
-    resolver: zodResolver(domainSchema),
-    defaultValues: {
-      region: "",
-      domain: "",
-    },
-  });
-
-  const utils = api.useUtils();
+  const openUpgradeModal = useUpgradeModalStore((s) => s.action.openModal);
   const router = useRouter();
+  const utils = api.useUtils();
+  const form = useForm<z.infer<typeof domainSchema>>({
+    resolver: zodResolver(domainSchema),
+    defaultValues: { domain: "", region: "" },
+  });
+  const domainName = useWatch({ control: form.control, name: "domain" }).trim();
+  const regions = regionQuery.data ?? [];
+  const singleRegion = regions.length === 1 ? regions[0] : undefined;
+  const limit = limitsQuery.data;
 
-  const singleRegion =
-    regionQuery.data?.length === 1 ? regionQuery.data[0] : undefined;
+  function onDomainAdd(values: z.infer<typeof domainSchema>) {
+    if (addDomainMutation.isPending || addDomainMutation.isSuccess) return;
 
-  const showRegionSelect = (regionQuery.data?.length ?? 0) > 1;
-
-  async function onDomainAdd(values: z.infer<typeof domainSchema>) {
-    const domain = tldts.getDomain(values.domain);
-    if (!domain) {
-      domainForm.setError("domain", {
-        message: "Invalid domain",
-      });
-
+    if (!tldts.getDomain(values.domain)) {
+      form.setError(
+        "domain",
+        { message: "Invalid domain" },
+        { shouldFocus: true },
+      );
       return;
     }
 
-    if (!values.region && !singleRegion) {
-      domainForm.setError("region", {
-        message: "Region is required",
-      });
-      return;
-    }
-
-    if (limitsQuery.data?.isLimitReached) {
-      openModal(limitsQuery.data.reason);
+    const region = singleRegion || values.region;
+    if (!region || !regions.includes(region)) {
+      form.setError(
+        "region",
+        { message: "Select a region" },
+        { shouldFocus: true },
+      );
       return;
     }
 
     addDomainMutation.mutate(
+      { name: values.domain, region },
       {
-        name: values.domain,
-        region: singleRegion ?? values.region ?? "",
+        onSuccess: (domain) => {
+          void utils.domain.domains.invalidate();
+          router.push(`/domains/${domain.id}`);
+        },
+        onError: (error) => toast.error(error.message),
       },
-      {
-        onSuccess: async (data) => {
-          utils.domain.domains.invalidate();
-          await router.push(`/domains/${data.id}`);
-          setOpen(false);
-        },
-        onError: async (error) => {
-          toast.error(error.message);
-        },
-      }
     );
   }
 
-  function onOpenChange(_open: boolean) {
-    if (_open && limitsQuery.data?.isLimitReached) {
-      openModal(limitsQuery.data.reason);
-      return;
-    }
+  const isLoading = regionQuery.isLoading || limitsQuery.isLoading;
+  const availabilityError = regionQuery.isError
+    ? "Sending regions couldn't be loaded. Refresh and try again."
+    : !isLoading && regions.length === 0
+      ? "No sending region is configured. Ask your administrator to configure SES."
+      : null;
 
-    setOpen(_open);
+  if (limit?.isLimitReached) {
+    return (
+      <div className="space-y-3">
+        <p role="status" className="text-sm text-muted-foreground">
+          Your team has reached its domain limit.
+        </p>
+        <Button type="button" onClick={() => openUpgradeModal(limit.reason)}>
+          View upgrade options
+        </Button>
+      </div>
+    );
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(_open) => (_open !== open ? onOpenChange(_open) : null)}
-    >
-      <DialogTrigger asChild>
-        <Button>
-          <Plus className="h-4 w-4 mr-1" />
-          Add domain
-        </Button>
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Add a new domain</DialogTitle>
-        </DialogHeader>
-        <div className="py-2">
-          <Form {...domainForm}>
-            <form
-              onSubmit={domainForm.handleSubmit(onDomainAdd)}
-              className="space-y-8"
-            >
-              <FormField
-                control={domainForm.control}
-                name="domain"
-                render={({ field, formState }) => (
-                  <FormItem>
-                    <FormLabel>Domain</FormLabel>
-                    <FormControl>
-                      <Input placeholder="subdomain.example.com" {...field} />
-                    </FormControl>
-                    {formState.errors.domain ? (
-                      <FormMessage />
-                    ) : (
-                      <FormDescription>
-                        Use subdomains to separate transactional and marketing
-                        emails.{" "}
-                      </FormDescription>
-                    )}
-                  </FormItem>
-                )}
-              />
-
-              {showRegionSelect && (
-                <FormField
-                  control={domainForm.control}
-                  name="region"
-                  render={({ field, formState }) => (
-                    <FormItem>
-                      <FormLabel>Region</FormLabel>
-                      <Select
-                        onValueChange={field.onChange}
-                        value={field.value}
-                        disabled={regionQuery.isLoading}
+    <div className="grid items-start gap-8 min-[1100px]:grid-cols-2 min-[1100px]:gap-12 xl:gap-16">
+      <Form {...form}>
+        <form
+          onSubmit={form.handleSubmit(onDomainAdd)}
+          className="min-w-0 space-y-5"
+        >
+          <FormField
+            control={form.control}
+            name="domain"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Name</FormLabel>
+                <div className="relative">
+                  <FormControl>
+                    <Input
+                      className="h-9 rounded-xl bg-muted/40 pr-10"
+                      placeholder="updates.example.com"
+                      autoCapitalize="none"
+                      autoComplete="off"
+                      spellCheck={false}
+                      maxLength={253}
+                      {...field}
+                    />
+                  </FormControl>
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label="Domain naming tip"
+                        className="absolute inset-y-0 right-0 grid w-9 place-items-center rounded-r-xl text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2"
                       >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select region" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {regionQuery.data?.map((region) => (
-                            <SelectItem value={region} key={region}>
-                              {region}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {formState.errors.region ? (
-                        <FormMessage />
-                      ) : (
-                        <FormDescription>
-                          Select the region from where the email is sent{" "}
-                        </FormDescription>
-                      )}
-                    </FormItem>
-                  )}
-                />
-              )}
+                        <Lightbulb className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="end"
+                      className="w-56 p-3 text-sm motion-reduce:animate-none"
+                    >
+                      {domainTip}
+                    </PopoverContent>
+                  </Popover>
+                </div>
+                <FormDescription className="sr-only">
+                  {domainTip}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
 
-              <div className="flex justify-end">
-                <Button
-                  className=" w-[100px]"
-                  type="submit"
-                  disabled={
-                    addDomainMutation.isPending || limitsQuery.isLoading
-                  }
-                >
-                  {addDomainMutation.isPending ? "Adding..." : "Add"}
-                </Button>
-              </div>
-            </form>
-          </Form>
+          {regions.length > 1 && (
+            <FormField
+              control={form.control}
+              name="region"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Region</FormLabel>
+                  <Select onValueChange={field.onChange} value={field.value}>
+                    <FormControl>
+                      <SelectTrigger
+                        ref={field.ref}
+                        aria-required="true"
+                        className="h-9 rounded-xl bg-muted/40"
+                      >
+                        <SelectValue placeholder="Select a sending region" />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      {regions.map((region) => (
+                        <SelectItem value={region} key={region}>
+                          {region}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
+
+          <details className="group">
+            <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-md py-1 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 [&::-webkit-details-marker]:hidden">
+              <ChevronRight
+                className="h-4 w-4 motion-safe:transition-transform group-open:rotate-90"
+                aria-hidden="true"
+              />
+              Advanced options
+            </summary>
+            <div className="space-y-3 pb-1 pt-4 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:duration-200">
+              {singleRegion && (
+                <div className="space-y-2">
+                  <label
+                    htmlFor="domain-region"
+                    className="text-sm font-medium"
+                  >
+                    Region
+                  </label>
+                  <Input
+                    id="domain-region"
+                    value={singleRegion}
+                    readOnly
+                    className="h-9 rounded-xl bg-muted/40"
+                  />
+                </div>
+              )}
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                You can configure click and open tracking after adding the
+                domain.
+              </p>
+            </div>
+          </details>
+
+          {availabilityError && (
+            <p role="alert" className="text-sm text-destructive">
+              {availabilityError}
+            </p>
+          )}
+          {isLoading && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Checking available sending regions…
+            </p>
+          )}
+          <Button
+            className="h-8 gap-1 rounded-xl px-3 motion-safe:active:scale-[0.98]"
+            type="submit"
+            disabled={
+              addDomainMutation.isPending ||
+              addDomainMutation.isSuccess ||
+              isLoading ||
+              !!availabilityError
+            }
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            {addDomainMutation.isPending ? "Adding domain…" : "Add domain"}
+          </Button>
+        </form>
+      </Form>
+
+      <div
+        aria-hidden="true"
+        className="min-w-0 rounded-[1.4rem] border border-border/70 bg-gradient-to-br from-muted/25 via-background to-background p-5 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-300"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-muted text-sm text-muted-foreground">
+            Y
+          </div>
+          <div className="min-w-0 text-sm">
+            <div className="flex items-center gap-1.5">
+              <span className="shrink-0 font-semibold">Your Name</span>
+              <span className="flex min-w-0 items-center text-muted-foreground">
+                <span className="shrink-0">&lt;youremail@</span>
+                {domainName ? (
+                  <span
+                    className="truncate text-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150"
+                    data-domain-preview
+                  >
+                    {domainName}
+                  </span>
+                ) : (
+                  <span className="h-2.5 w-20 shrink rounded-full bg-muted" />
+                )}
+                <span className="shrink-0">&gt;</span>
+              </span>
+            </div>
+            <div className="flex items-center gap-1 text-muted-foreground">
+              to me <ChevronDown className="h-3 w-3" />
+            </div>
+          </div>
         </div>
-      </DialogContent>
-    </Dialog>
+        <div className="mt-4 space-y-3 border-t border-border/70 pb-5 pt-4">
+          <div className="h-3 w-3/5 rounded bg-muted" />
+          <div className="h-3 w-4/5 rounded bg-muted" />
+          <div className="h-3 w-2/3 rounded bg-muted" />
+        </div>
+      </div>
+    </div>
   );
 }
