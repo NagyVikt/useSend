@@ -27,7 +27,6 @@ import {
 import { toast } from "@usesend/ui/src/toaster";
 import { ChevronDown, ChevronRight, Lightbulb, Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useRef } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import * as tldts from "tldts";
 import { z } from "zod";
@@ -48,7 +47,6 @@ export default function AddDomain() {
   const limitsQuery = api.limits.get.useQuery({ type: LimitReason.DOMAIN });
   const addDomainMutation = api.domain.createDomain.useMutation();
   const openUpgradeModal = useUpgradeModalStore((s) => s.action.openModal);
-  const advancedOptions = useRef<HTMLDetailsElement>(null);
   const router = useRouter();
   const utils = api.useUtils();
   const form = useForm<z.infer<typeof domainSchema>>({
@@ -78,7 +76,6 @@ export default function AddDomain() {
 
     const region = singleRegion || values.region;
     if (!region || !regions.includes(region)) {
-      if (advancedOptions.current) advancedOptions.current.open = true;
       form.setError(
         "region",
         { message: "Select a region" },
@@ -157,7 +154,38 @@ export default function AddDomain() {
             )}
           />
 
-          <details ref={advancedOptions} className="group">
+          {regions.length > 1 && (
+            <FormField
+              control={form.control}
+              name="region"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Region</FormLabel>
+                  <Select onValueChange={field.onChange} value={field.value}>
+                    <FormControl>
+                      <SelectTrigger
+                        ref={field.ref}
+                        aria-required="true"
+                        className="h-9 rounded-xl bg-muted/40"
+                      >
+                        <SelectValue placeholder="Select a sending region" />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      {regions.map((region) => (
+                        <SelectItem value={region} key={region}>
+                          {region}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
+
+          <details className="group">
             <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-md py-1 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 [&::-webkit-details-marker]:hidden">
               <ChevronRight
                 className="h-4 w-4 motion-safe:transition-transform group-open:rotate-90"
@@ -166,7 +194,7 @@ export default function AddDomain() {
               Advanced options
             </summary>
             <div className="space-y-3 pb-1 pt-4 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:duration-200">
-              {singleRegion ? (
+              {singleRegion && (
                 <div className="space-y-2">
                   <label
                     htmlFor="domain-region"
@@ -181,38 +209,6 @@ export default function AddDomain() {
                     className="h-9 rounded-xl bg-muted/40"
                   />
                 </div>
-              ) : (
-                <FormField
-                  control={form.control}
-                  name="region"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Region</FormLabel>
-                      <Select
-                        onValueChange={field.onChange}
-                        value={field.value}
-                        disabled={!regions.length}
-                      >
-                        <FormControl>
-                          <SelectTrigger
-                            ref={field.ref}
-                            className="h-9 rounded-xl bg-muted/40"
-                          >
-                            <SelectValue placeholder="Select a sending region" />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          {regions.map((region) => (
-                            <SelectItem value={region} key={region}>
-                              {region}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
               )}
               <p className="text-xs leading-relaxed text-muted-foreground">
                 You can configure click and open tracking after adding the
