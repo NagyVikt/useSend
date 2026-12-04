@@ -181,7 +181,7 @@ export function AppSidebar() {
                     >
                       <Link
                         href={item.url}
-                        aria-current={isActive ? "page" : undefined}
+                        aria-current={pathname === item.url ? "page" : undefined}
                       >
                         <item.icon />
                         <span>{item.title}</span>
@@ -211,7 +211,7 @@ export function AppSidebar() {
                     >
                       <Link
                         href={item.url}
-                        aria-current={isActive ? "page" : undefined}
+                        aria-current={pathname === item.url ? "page" : undefined}
                       >
                         <item.icon />
                         <span>{item.title}</span>
@@ -245,7 +245,7 @@ export function AppSidebar() {
                     >
                       <Link
                         href={item.url}
-                        aria-current={isActive ? "page" : undefined}
+                        aria-current={pathname === item.url ? "page" : undefined}
                       >
                         <item.icon />
                         <span>{item.title}</span>
