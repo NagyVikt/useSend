@@ -56,6 +56,7 @@ export default function AddDomain() {
   const domainName = useWatch({ control: form.control, name: "domain" }).trim();
   const regions = regionQuery.data ?? [];
   const singleRegion = regions.length === 1 ? regions[0] : undefined;
+  const limit = limitsQuery.data;
 
   function onDomainAdd(values: z.infer<typeof domainSchema>) {
     if (addDomainMutation.isPending || addDomainMutation.isSuccess) return;
@@ -66,11 +67,6 @@ export default function AddDomain() {
         { message: "Invalid domain" },
         { shouldFocus: true },
       );
-      return;
-    }
-
-    if (limitsQuery.data?.isLimitReached) {
-      openUpgradeModal(limitsQuery.data.reason);
       return;
     }
 
@@ -102,6 +98,19 @@ export default function AddDomain() {
     : !isLoading && regions.length === 0
       ? "No sending region is configured. Ask your administrator to configure SES."
       : null;
+
+  if (limit?.isLimitReached) {
+    return (
+      <div className="space-y-3">
+        <p role="status" className="text-sm text-muted-foreground">
+          Your team has reached its domain limit.
+        </p>
+        <Button type="button" onClick={() => openUpgradeModal(limit.reason)}>
+          View upgrade options
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="grid items-start gap-8 min-[1100px]:grid-cols-2 min-[1100px]:gap-12 xl:gap-16">
