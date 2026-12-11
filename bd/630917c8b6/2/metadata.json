@@ -1,0 +1,76 @@
+{
+  "cli_version": "0.13.6",
+  "checkpoint_id": "bd630917c8b6",
+  "session_id": "d6da8a5b-1c54-439c-a585-e014e73b7caf",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-11T09:51:28.643329278Z",
+  "branch": "feat/resend-provider",
+  "checkpoints_count": 1,
+  "save_step_count": 1,
+  "files_touched": [
+    "apps/web/src/app/(dashboard)/campaigns/[campaignId]/edit/page.tsx",
+    "apps/web/src/app/(dashboard)/campaigns/schedule-campaign.tsx",
+    "apps/web/src/app/(dashboard)/domains/[domainId]/delete-domain.tsx",
+    "apps/web/src/app/(dashboard)/domains/[domainId]/page.tsx",
+    "apps/web/src/app/(dashboard)/domains/add-domain.tsx",
+    "apps/web/src/app/(dashboard)/domains/domain-badge.tsx",
+    "apps/web/src/app/(dashboard)/domains/domain-list.tsx",
+    "apps/web/src/app/api/resend_callback/[domainId]/route.ts",
+    "apps/web/src/lib/zod/domain-schema.ts",
+    "apps/web/src/server/api/routers/campaign.ts",
+    "apps/web/src/server/api/routers/domain.ts",
+    "apps/web/src/server/jobs/domain-verification-job.unit.test.ts",
+    "apps/web/src/server/public-api/api/campaigns/create-campaign.ts",
+    "apps/web/src/server/public-api/api/domains/create-domain.ts",
+    "apps/web/src/server/public-api/schemas/campaign-schema.ts",
+    "apps/web/src/server/resend/svix-verify.ts",
+    "apps/web/src/server/resend/svix-verify.unit.test.ts",
+    "apps/web/src/server/service/campaign-service.ts",
+    "apps/web/src/server/service/domain-service.resend.unit.test.ts",
+    "apps/web/src/server/service/domain-service.ts",
+    "apps/web/src/server/service/domain-service.unit.test.ts",
+    "apps/web/src/server/service/email-queue-resend.unit.test.ts",
+    "apps/web/src/server/service/email-queue-service.ts",
+    "apps/web/src/server/service/limit-service.ts",
+    "apps/web/src/server/service/limit-service.unit.test.ts",
+    "apps/web/src/server/service/resend-hook-parser.ts",
+    "apps/web/src/server/service/resend-hook-parser.unit.test.ts",
+    "apps/web/src/server/service/ses-hook-parser.ts",
+    "apps/web/src/types/domain.ts"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "d4a9783d8310",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 89487,
+    "cache_read_tokens": 1245409,
+    "output_tokens": 24794,
+    "api_call_count": 17
+  },
+  "session_token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 89487,
+    "cache_read_tokens": 1245409,
+    "output_tokens": 24794,
+    "api_call_count": 17
+  },
+  "redaction": {
+    "replacements": 14,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 6,
+      "credentialed_uri": 2,
+      "entropy": 6,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 1
+  }
+}

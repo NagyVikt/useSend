@@ -1,0 +1,68 @@
+# Task D: choose Resend (free) or useSend/SES (paid) per domain — service, API, UI, verification, limits
+
+Repo: /home/deadpool/Documents/useSend-wt-resend (worktree, branch feat/resend-provider). App: apps/web.
+Do not commit, do not push. Never call the real Resend/AWS APIs in tests.
+
+## Context (done by task A — read first)
+- schema: `Domain.provider` (SES | RESEND, default SES), `resendApiKey` (encrypted), `resendDomainId`,
+  `resendWebhookSecret` (encrypted).
+- `src/server/crypto/secret-box.ts`: `encryptSecret`, `decryptSecret`.
+- `src/server/resend/resend.ts`: `createResendDomain`, `getResendDomain`, `verifyResendDomain`,
+  `deleteResendDomain`, `createResendWebhook(apiKey, url, events)` → `{ id, signingSecret }`,
+  `deleteResendWebhook`, `mapResendDomainStatus`, `mapResendRecords`, `ResendApiError`.
+- Webhook endpoint (task C, being built in parallel): `${NEXTAUTH_URL or the app's public base URL}/api/resend_callback/<domainId>`.
+  Find how ses settings build the callback URL (ses-settings-service / env) and use the same base.
+
+## You own ONLY
+- `apps/web/src/server/service/domain-service.ts` (+ its unit test file)
+- `apps/web/src/server/api/routers/domain.ts`
+- `apps/web/src/server/service/limit-service.ts` (+ its unit test file)
+- `apps/web/src/server/jobs/domain-verification-job.ts` (+ test)
+- `apps/web/src/app/(dashboard)/domains/**` (add-domain.tsx, add/page.tsx, [domainId]/page.tsx, domain-badge.tsx,
+  domain-list.tsx …)
+- the public API domain create route if it exists under `src/server/public-api/**` or `src/app/api/v1/**`
+  (find it; add an optional `provider` + `resendApiKey` field there too)
+
+## Required behaviour
+1. Create: `createDomain(teamId, name, region, sesTenantId?, opts?: { provider?: "SES"|"RESEND", resendApiKey?: string })`.
+   RESEND: require a key (validate format `re_…`), call `createResendDomain`, store `resendDomainId`, encrypted key,
+   DNS records from Resend; create the webhook (`createResendWebhook` with all email.* events) and store the encrypted
+   signing secret; do NOT call `ses.addDomain`; `region` = the SES default region (keeps queue routing working).
+   If webhook creation fails, roll back (delete the Resend domain) and surface a clear error.
+   SES: unchanged.
+2. DNS records: `withDnsRecords` / `buildDnsRecords` must return Resend's records for RESEND domains (via
+   `mapResendRecords`, from the last fetched state — store what you need, e.g. refresh on read through
+   `getResendDomain`, cached sensibly; do not hit Resend on every list render).
+3. Verification: `refreshDomainVerification` for RESEND → `verifyResendDomain` then `getResendDomain`,
+   status via `mapResendDomainStatus`; keep notifications/events identical to SES. The job keeps working for both.
+4. Delete: RESEND → `deleteResendWebhook` + `deleteResendDomain` (ignore 404), no SES call.
+5. Tracking toggles (clickTracking/openTracking) on a RESEND domain: Resend controls these per domain via
+   PATCH /domains/{id} — if resend.ts lacks it, keep the toggles stored and show a note in the UI that tracking is
+   managed in Resend for this domain (do not edit resend.ts; it is task A's file).
+6. Limits: `checkDomainLimit` counts only SES domains (`provider: "SES"`), so RESEND domains are unlimited on any
+   plan. Add a unit test.
+7. UI (add domain): a clear choice between two cards — "Resend (ingyenes)" and "useSend / SES (fizetős)" — copy in the
+   app's language conventions (check whether the UI is English; follow it, English labels with the plan meaning:
+   "Resend — free, uses your own Resend API key (1 domain per Resend account)", "useSend (SES) — paid plan").
+   Resend card shows an API key input (password field, never echoed back afterwards). The plan upgrade gate must not
+   block the Resend option. Domain detail page: provider badge, Resend DNS records, and "Replace API key" action
+   (router mutation `updateResendApiKey`, re-encrypts). List: provider badge.
+8. Router: domain create accepts `provider`, `resendApiKey` (zod), never returns `resendApiKey` or
+   `resendWebhookSecret` in any response (strip them in every domain payload — check `buildDomainPayload` and all
+   queries returning domains).
+
+## Done when (run, report output)
+- Unit tests: create RESEND (calls resend, no ses.addDomain, key encrypted, secret stored), webhook failure rolls back,
+  limit ignores RESEND domains, payload never contains the secrets, refresh maps status.
+- `pnpm test:unit` and `pnpm test:trpc` in apps/web: report results vs baseline (unit: 37 files/348 tests green;
+  report trpc as found). `pnpm exec tsc --noEmit -p .` errors in your files: none.
+- Report: diff summary, screenshots not needed, test output.
+
+## Additions from task A (you own these too)
+- `apps/web/src/lib/zod/domain-schema.ts`: `DomainDnsRecord.type` only allows "MX" | "TXT"; Resend returns CNAME
+  records too. Widen it to include "CNAME" (and make the UI render it), then make `mapResendRecords` output fit
+  (resend.ts exports a `ResendDnsRecord` type with CNAME; you may import it, do not edit resend.ts).
+- Fix the `Domain` test fixtures that now lack the new fields:
+  `src/server/jobs/domain-verification-job.unit.test.ts:62`, `src/server/service/domain-service.unit.test.ts:93`
+  (add `provider: "SES"`, `resendApiKey: null`, `resendDomainId: null`, `resendWebhookSecret: null`).
+- Resend webhook API (verified in Resend docs): POST /webhooks body `{ endpoint, events }` → `{ id, signing_secret }`.
