@@ -29,3 +29,11 @@ export const DomainStatusBadge: React.FC<{ status: DomainStatus }> = ({
     </div>
   );
 };
+
+export const ProviderBadge: React.FC<{ provider: "SES" | "RESEND" }> = ({
+  provider,
+}) => (
+  <span className="rounded-md border border-border/70 bg-muted/40 px-2 py-1 text-xs text-muted-foreground">
+    {provider === "RESEND" ? "Resend (free)" : "useSend (SES)"}
+  </span>
+);

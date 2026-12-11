@@ -15,6 +15,8 @@ const route = createRoute({
           schema: z.object({
             name: z.string(),
             region: z.string(),
+            provider: z.enum(["SES", "RESEND"]).optional(),
+            resendApiKey: z.string().optional(),
           }),
         },
       },
@@ -41,7 +43,8 @@ function createDomain(app: PublicAPIApp) {
       team.id,
       body.name,
       body.region,
-      team.sesTenantId ?? undefined
+      team.sesTenantId ?? undefined,
+      { provider: body.provider, resendApiKey: body.resendApiKey },
     );
 
     return c.json(response);

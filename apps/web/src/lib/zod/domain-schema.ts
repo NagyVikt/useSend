@@ -4,7 +4,7 @@ import { z } from "zod";
 export const DomainStatusSchema = z.nativeEnum(DomainStatus);
 
 export const DomainDnsRecordSchema = z.object({
-  type: z.enum(["MX", "TXT"]).openapi({
+  type: z.enum(["MX", "TXT", "CNAME"]).openapi({
     description: "DNS record type",
     example: "TXT",
   }),
@@ -36,6 +36,9 @@ export const DomainSchema = z.object({
   name: z
     .string()
     .openapi({ description: "The name of the domain", example: "example.com" }),
+  provider: z.enum(["SES", "RESEND"]).default("SES").openapi({
+    description: "Sending provider of the domain",
+  }),
   teamId: z.number().openapi({ description: "The ID of the team", example: 1 }),
   status: DomainStatusSchema,
   region: z.string().default("us-east-1"),

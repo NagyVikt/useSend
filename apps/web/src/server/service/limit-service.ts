@@ -43,7 +43,9 @@ export class LimitService {
     }
 
     const team = await TeamService.getTeamCached(teamId);
-    const currentCount = await db.domain.count({ where: { teamId } });
+    const currentCount = await db.domain.count({
+      where: { teamId, provider: "SES" },
+    });
 
     const limit = PLAN_LIMITS[getActivePlan(team)].domains;
     if (isLimitExceeded(currentCount, limit)) {

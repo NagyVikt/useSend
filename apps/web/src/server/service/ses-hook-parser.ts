@@ -346,7 +346,7 @@ export async function parseSesHook(data: SesEvent) {
 type EmailBounceSubType =
   EmailEventPayloadMap["email.bounced"]["bounce"]["subType"];
 
-function buildEmailWebhookPayload(params: {
+export function buildEmailWebhookPayload(params: {
   email: Email;
   status: EmailStatus;
   occurredAt: string;
@@ -433,7 +433,7 @@ function normalizeBounceSubType(
   return "General";
 }
 
-function emailStatusToEvent(status: EmailStatus): EmailWebhookEventType {
+export function emailStatusToEvent(status: EmailStatus): EmailWebhookEventType {
   switch (status) {
     case EmailStatus.QUEUED:
       return "email.queued";
@@ -466,7 +466,7 @@ function emailStatusToEvent(status: EmailStatus): EmailWebhookEventType {
   }
 }
 
-function buildEmailMetadata(
+export function buildEmailMetadata(
   status: EmailStatus,
   mailData: SesEvent | SesEvent[SesEventDataKey],
 ) {
@@ -527,7 +527,7 @@ function buildEmailMetadata(
   }
 }
 
-async function checkUnsubscribe({
+export async function checkUnsubscribe({
   contactId,
   campaignId,
   teamId,

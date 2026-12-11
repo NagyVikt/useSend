@@ -48,6 +48,7 @@ export const campaignCreateSchema = z
         "Timestamp in ISO 8601 format or natural language (e.g., 'tomorrow 9am', 'next monday 10:30')"
       ),
     batchSize: z.number().int().min(1).max(100_000).optional(),
+    provider: z.enum(["SES", "RESEND"]).nullable().optional(),
   })
   .refine(
     (data) => !!data.content || !!data.html,

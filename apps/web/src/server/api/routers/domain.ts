@@ -7,12 +7,14 @@ import {
   domainProcedure,
 } from "~/server/api/trpc";
 import { db } from "~/server/db";
+import { env } from "~/env";
 import {
   createDomain,
   deleteDomain,
   getDomain,
   getDomains,
   updateDomain,
+  updateResendApiKey,
 } from "~/server/service/domain-service";
 import { sendEmail } from "~/server/service/email-service";
 import { SesSettingsService } from "~/server/service/ses-settings-service";
@@ -28,14 +30,52 @@ export const domainRouter = createTRPCRouter({
   }),
 
   createDomain: teamProcedure
-    .input(z.object({ name: z.string(), region: sesRegionSchema }))
+    .input(
+      z
+        .object({
+          name: z.string(),
+          region: sesRegionSchema.optional(),
+          provider: z.enum(["SES", "RESEND"]).default("SES"),
+          resendApiKey: z.string().trim().optional(),
+        })
+        .superRefine((value, ctx) => {
+          if (value.provider === "SES" && !value.region) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["region"],
+              message: "Region is required",
+            });
+          }
+          if (
+            value.provider === "RESEND" &&
+            !/^re_[A-Za-z0-9_-]{8,}$/.test(value.resendApiKey ?? "")
+          ) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["resendApiKey"],
+              message: "A valid Resend API key (starting with re_) is required",
+            });
+          }
+        }),
+    )
     .mutation(async ({ ctx, input }) => {
+      const region =
+        input.region ??
+        (await SesSettingsService.getAllSettings())[0]?.region ??
+        env.AWS_DEFAULT_REGION;
       return createDomain(
         ctx.team.id,
         input.name,
-        input.region,
-        ctx.team.sesTenantId ?? undefined
+        region,
+        ctx.team.sesTenantId ?? undefined,
+        { provider: input.provider, resendApiKey: input.resendApiKey },
       );
+    }),
+
+  updateResendApiKey: domainProcedure
+    .input(z.object({ resendApiKey: z.string().trim() }))
+    .mutation(async ({ input }) => {
+      return updateResendApiKey(input.id, input.resendApiKey);
     }),
 
   startVerification: domainProcedure.mutation(async ({ ctx, input }) => {

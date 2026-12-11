@@ -116,11 +116,15 @@ function CampaignEditor({
   const [previewText, setPreviewText] = useState<string | null>(
     campaign.previewText,
   );
+  const [provider, setProvider] = useState<"SES" | "RESEND" | null>(
+    campaign.provider ?? null,
+  );
 
   const updateCampaignMutation = api.campaign.updateCampaign.useMutation({
-    onSuccess: () => {
+    onSuccess: (data) => {
       utils.campaign.getCampaign.invalidate();
       setIsSaving(false);
+      setProvider((data.provider ?? null) as "SES" | "RESEND" | null);
     },
   });
   const getUploadUrl = api.campaign.generateImagePresignedUrl.useMutation();
@@ -380,6 +384,46 @@ function CampaignEditor({
                     disabled={isApiCampaign}
                     readOnly={isApiCampaign}
                   />
+                </div>
+                <div className="flex items-center gap-4">
+                  <label className="block text-sm w-[80px] text-muted-foreground">
+                    Sending provider
+                  </label>
+                  <Select
+                    value={provider ?? ""}
+                    disabled={isApiCampaign}
+                    onValueChange={(val) => {
+                      const next = val || null;
+                      setProvider(next as "SES" | "RESEND" | null);
+                      updateCampaignMutation.mutate(
+                        {
+                          campaignId: campaign.id,
+                          provider: next as "SES" | "RESEND" | null,
+                        },
+                        {
+                          onError: () => {
+                            setProvider(campaign.provider ?? null);
+                          },
+                        },
+                      );
+                    }}
+                  >
+                    <SelectTrigger className="w-[300px]">
+                      {provider === null
+                        ? "Domain default"
+                        : provider === "RESEND"
+                          ? "Resend (free)"
+                          : "useSend / SES"}
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="">Domain default</SelectItem>
+                      <SelectItem value="RESEND">Resend (free)</SelectItem>
+                      <SelectItem value="SES">useSend / SES</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Defaults to the sending domain's provider.
+                  </p>
                 </div>
                 <div className=" flex items-center gap-2">
                   <label className="block text-sm  w-[80px] text-muted-foreground">

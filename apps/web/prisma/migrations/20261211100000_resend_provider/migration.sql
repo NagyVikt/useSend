@@ -5,6 +5,7 @@ CREATE TYPE "EmailProvider" AS ENUM ('SES', 'RESEND');
 ALTER TABLE "Domain" ADD COLUMN "provider" "EmailProvider" NOT NULL DEFAULT 'SES',
 ADD COLUMN "resendApiKey" TEXT,
 ADD COLUMN "resendDomainId" TEXT,
+ADD COLUMN "resendWebhookId" TEXT,
 ADD COLUMN "resendWebhookSecret" TEXT;
 
 -- AlterTable

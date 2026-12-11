@@ -44,6 +44,10 @@ export const ScheduleCampaign: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const scheduleMutation = api.campaign.scheduleCampaign.useMutation();
   const utils = api.useUtils();
+  const sendCheck = api.campaign.campaignSendCheck.useQuery(
+    { campaignId: campaign.id },
+    { enabled: !!campaign.id },
+  );
   const scheduledAtTimestamp = campaign.scheduledAt
     ? new Date(campaign.scheduledAt).getTime()
     : null;
@@ -249,6 +253,18 @@ export const ScheduleCampaign: React.FC<{
                   <span className="">No date selected</span>
                 )}
               </div>
+
+              {sendCheck.data?.effectiveProvider === "RESEND" && (
+                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+                  Sending via{" "}
+                  <span className="font-semibold">Resend (free)</span>{" "}
+                  {campaign.provider === null ? " (domain default)" : ""}{": "}
+                  {sendCheck.data.total} of{" "}
+                  {sendCheck.data.resendDailyLimit} free daily limit
+                  used. Larger lists should use "useSend / SES".
+                </div>
+              )}
+
             </div>
 
             {error && (

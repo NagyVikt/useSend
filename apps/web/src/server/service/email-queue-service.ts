@@ -10,6 +10,9 @@ import { DEFAULT_QUEUE_OPTIONS } from "../queue/queue-constants";
 import { logger } from "../logger/log";
 import { createWorkerHandler, TeamJob } from "../queue/bullmq-context";
 import { LimitService } from "./limit-service";
+import { buildHeaders } from "../utils/email-headers";
+import { decryptSecret } from "../crypto/secret-box";
+import { sendResendEmail, ResendApiError } from "../resend/resend";
 import {
   BUILT_IN_CONTACT_VARIABLES,
   replaceContactVariables,
@@ -344,14 +347,26 @@ async function executeEmail(job: QueueEmailJob) {
 
   logger.info({ domain }, `Domain`);
 
-  const configurationSetName = await getConfigurationSetName(
-    domain?.clickTracking ?? false,
-    domain?.openTracking ?? false,
-    domain?.region ?? env.AWS_DEFAULT_REGION
-  );
+  const campaign = email.campaignId
+    ? await db.campaign.findUnique({
+        where: { id: email.campaignId },
+        select: { provider: true },
+      })
+    : null;
+  const provider = campaign?.provider ?? domain?.provider ?? "SES";
 
-  if (!configurationSetName) {
-    return;
+  // Configuration sets are SES-only.
+  let configurationSetName: string | undefined;
+  if (provider === "SES") {
+    configurationSetName = (await getConfigurationSetName(
+      domain?.clickTracking ?? false,
+      domain?.openTracking ?? false,
+      domain?.region ?? env.AWS_DEFAULT_REGION
+    )) ?? undefined;
+
+    if (!configurationSetName) {
+      return;
+    }
   }
 
   logger.info({ emailId: email.id }, `[EmailQueueService]: Sending email`);
@@ -399,8 +414,9 @@ async function executeEmail(job: QueueEmailJob) {
       },
     });
 
-    if (replyEmail && replyEmail.sesEmailId) {
-      inReplyToMessageId = replyEmail.sesEmailId;
+    const replyId = replyEmail?.sesEmailId ?? replyEmail?.resendEmailId;
+    if (replyId) {
+      inReplyToMessageId = replyId;
     }
   }
 
@@ -433,6 +449,51 @@ async function executeEmail(job: QueueEmailJob) {
 
     const customHeaders = email.headers ? JSON.parse(email.headers) : undefined;
 
+    if (provider === "RESEND") {
+      if (!domain?.resendApiKey) {
+        throw new Error("Resend API key missing for domain");
+      }
+      const headers = buildHeaders({
+        emailId: email.id,
+        headers: customHeaders,
+        unsubUrl,
+        isBulk,
+      });
+      if (inReplyToMessageId) {
+        const ref = `<${inReplyToMessageId}@resend.dev>`;
+        headers["In-Reply-To"] ??= ref;
+        headers["References"] ??= ref;
+      }
+      const { id } = await sendResendEmail(decryptSecret(domain.resendApiKey), {
+        from: email.from,
+        to: email.to,
+        cc: email.cc.length ? email.cc : undefined,
+        bcc: email.bcc.length ? email.bcc : undefined,
+        replyTo: email.replyTo.length ? email.replyTo : undefined,
+        subject,
+        html: email.html ?? undefined,
+        text,
+        headers,
+        attachments: attachments.length
+          ? attachments.map((a) => ({
+              filename: a.filename,
+              content: a.content,
+            }))
+          : undefined,
+        idempotencyKey: email.id,
+      });
+
+      logger.info(
+        { emailId: email.id, resendEmailId: id },
+        `[EmailQueueService]: Email sent via Resend`
+      );
+      await db.email.update({
+        where: { id: email.id },
+        data: { resendEmailId: id, text, attachments: null, headers: null },
+      });
+      return;
+    }
+
     const messageId = await sendRawEmail({
       to: email.to,
       from: email.from,
@@ -443,7 +504,7 @@ async function executeEmail(job: QueueEmailJob) {
       text,
       html: email.html ?? undefined,
       region: domain?.region ?? env.AWS_DEFAULT_REGION,
-      configurationSetName,
+      configurationSetName: configurationSetName!,
       attachments: attachments.length > 0 ? attachments : undefined,
       unsubUrl,
       isBulk,
@@ -464,6 +525,10 @@ async function executeEmail(job: QueueEmailJob) {
       data: { sesEmailId: messageId, text, attachments: null, headers: null },
     });
   } catch (error: any) {
+    // Retryable Resend errors (429/5xx): let BullMQ retry the job.
+    if (error instanceof ResendApiError && error.retryable) {
+      throw error;
+    }
     await db.emailEvent.create({
       data: {
         emailId: email.id,

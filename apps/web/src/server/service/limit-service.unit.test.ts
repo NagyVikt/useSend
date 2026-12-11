@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockEnv, mockGetTeamCached, mockTeamUsers } = vi.hoisted(() => ({
-  mockEnv: { NEXT_PUBLIC_IS_CLOUD: true },
-  mockGetTeamCached: vi.fn(),
-  mockTeamUsers: vi.fn(),
-}));
+const { mockEnv, mockGetTeamCached, mockTeamUsers, mockDomainCount } =
+  vi.hoisted(() => ({
+    mockDomainCount: vi.fn(),
+    mockEnv: { NEXT_PUBLIC_IS_CLOUD: true },
+    mockGetTeamCached: vi.fn(),
+    mockTeamUsers: vi.fn(),
+  }));
 
 vi.mock("~/env", () => ({ env: mockEnv }));
 vi.mock("~/server/db", () => ({
-  db: { teamUser: { findMany: mockTeamUsers } },
+  db: {
+    teamUser: { findMany: mockTeamUsers },
+    domain: { count: mockDomainCount },
+  },
 }));
 vi.mock("~/server/logger/log", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -131,5 +136,19 @@ describe("LimitService.checkEmailLimit paid-only signups", () => {
       isLimitReached: false,
     });
     expect(mockGetTeamCached).not.toHaveBeenCalled();
+  });
+});
+
+describe("LimitService.checkDomainLimit", () => {
+  it("counts only SES domains so Resend domains are unlimited", async () => {
+    mockEnv.NEXT_PUBLIC_IS_CLOUD = true;
+    mockGetTeamCached.mockResolvedValue(team({ plan: "FREE" }));
+    mockDomainCount.mockResolvedValue(0);
+
+    await LimitService.checkDomainLimit(1);
+
+    expect(mockDomainCount).toHaveBeenCalledWith({
+      where: { teamId: 1, provider: "SES" },
+    });
   });
 });

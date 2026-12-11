@@ -8,7 +8,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "@usesend/ui/src/toaster";
 import { z } from "zod";
 
-export const DeleteDomain: React.FC<{ domain: Domain }> = ({ domain }) => {
+export const DeleteDomain: React.FC<{ domain: Pick<Domain, "id" | "name"> }> = ({ domain }) => {
   const deleteDomainMutation = api.domain.deleteDomain.useMutation();
   const utils = api.useUtils();
   const router = useRouter();

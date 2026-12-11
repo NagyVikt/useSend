@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "crypto";
 import { UnsubscribeReason } from "@prisma/client";
 
-const { mockDb, mockTx, mockUpdateContactSubscription } = vi.hoisted(() => {
+const { mockDb, mockTx, mockUpdateContactSubscription, mockValidateDomainFromEmail } = vi.hoisted(() => {
   const mockTx = {
     campaignEmail: {
       findUnique: vi.fn(),
@@ -20,16 +20,25 @@ const { mockDb, mockTx, mockUpdateContactSubscription } = vi.hoisted(() => {
 
   return {
     mockTx,
+    mockValidateDomainFromEmail: vi.fn(),
     mockDb: {
       $transaction: vi.fn(async (callback: (tx: typeof mockTx) => unknown) =>
         callback(mockTx),
       ),
       contact: {
         findUnique: vi.fn(),
+        count: vi.fn(),
+      },
+      contactBook: {
+        findUnique: vi.fn(),
       },
       campaign: {
         findUnique: vi.fn(),
         update: vi.fn(),
+        create: vi.fn(),
+      },
+      domain: {
+        findUnique: vi.fn(),
       },
     },
     mockUpdateContactSubscription: vi.fn(),
@@ -84,7 +93,7 @@ vi.mock("~/server/service/suppression-service", () => ({
 
 vi.mock("~/server/service/domain-service", () => ({
   validateApiKeyDomainAccess: vi.fn(),
-  validateDomainFromEmail: vi.fn(),
+  validateDomainFromEmail: mockValidateDomainFromEmail,
 }));
 
 vi.mock("~/server/logger/log", () => ({
@@ -98,7 +107,10 @@ vi.mock("~/server/logger/log", () => ({
 
 import {
   CampaignBatchService,
+  createCampaignFromApi,
   recordCampaignContactFailure,
+  scheduleCampaign,
+  sendCampaign,
   subscribeContact,
   unsubscribeContact,
 } from "~/server/service/campaign-service";
@@ -282,5 +294,180 @@ describe("campaign contact subscription changes", () => {
       where: { id: "campaign_1" },
       data: { unsubscribed: { decrement: 1 } },
     });
+  });
+});
+
+describe("createCampaignFromApi provider", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+
+    mockDb.contactBook.findUnique.mockResolvedValue({ id: "book_1" });
+    mockValidateDomainFromEmail.mockResolvedValue({ id: 11 });
+    mockDb.campaign.create.mockResolvedValue({ id: "campaign_1" });
+  });
+
+  it("stores the provider on the campaign", async () => {
+    await createCampaignFromApi({
+      teamId: 7,
+      contactBookId: "book_1",
+      from: "Team <hello@example.com>",
+      subject: "Hello",
+      name: "Campaign",
+      html: "<p>Hi {{unsend_unsubscribe_url}}</p>",
+      provider: "RESEND",
+    });
+
+    expect(mockDb.campaign.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ provider: "RESEND" }),
+      }),
+    );
+  });
+
+  it("keeps the domain default (provider null) when not provided", async () => {
+    await createCampaignFromApi({
+      teamId: 7,
+      contactBookId: "book_1",
+      from: "Team <hello@example.com>",
+      subject: "Hello",
+      name: "Campaign",
+      html: "<p>Hi {{unsend_unsubscribe_url}}</p>",
+    });
+
+    expect(mockDb.campaign.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.not.objectContaining({
+          provider: expect.anything(),
+        }),
+      }),
+    );
+  });
+});
+
+describe("sendCampaign / scheduleCampaign provider validation", () => {
+  const domain = {
+    id: 11,
+    name: "example.com",
+    provider: "SES",
+    resendApiKey: null,
+  };
+
+  const campaign = (overrides: Record<string, unknown> = {}) => ({
+    id: "campaign_1",
+    teamId: 7,
+    from: "Team <hello@example.com>",
+    subject: "Hello",
+    html: "<p>Hi {{unsend_unsubscribe_url}}</p>",
+    content: null,
+    contactBookId: "book_1",
+    domainId: 11,
+    scheduledAt: null,
+    lastCursor: null,
+    provider: null,
+    ...overrides,
+  });
+
+  const campaignWithDomain = (overrides: Record<string, unknown> = {}) => ({
+    ...campaign(overrides),
+    domain,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+
+    Object.assign(domain, { provider: "SES", resendApiKey: null });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain());
+    mockDb.domain.findUnique.mockResolvedValue(domain);
+    mockDb.contact.count.mockResolvedValue(10);
+    mockDb.campaign.update.mockResolvedValue({ id: "campaign_1" });
+  });
+
+  it("sends using the domain default provider when campaign.provider is null", async () => {
+    await sendCampaign("campaign_1");
+
+    expect(mockDb.campaign.update).toHaveBeenCalledWith({
+      where: { id: "campaign_1" },
+      data: {
+        status: "SCHEDULED",
+        total: 10,
+        scheduledAt: expect.any(Date),
+        lastCursor: null,
+      },
+    });
+    expect(mockQueueAdd).toHaveBeenCalled();
+  });
+
+  it("treats null provider as the domain default on a RESEND domain", async () => {
+    Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+
+    await sendCampaign("campaign_1");
+
+    expect(mockDb.campaign.update).toHaveBeenCalled();
+    expect(mockQueueAdd).toHaveBeenCalled();
+  });
+
+  it("rejects RESEND on an SES-only domain", async () => {
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+
+    await expect(sendCampaign("campaign_1")).rejects.toThrow(/SES only/);
+    expect(mockDb.campaign.update).not.toHaveBeenCalled();
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
+  it("rejects RESEND when the domain has no stored Resend key", async () => {
+    Object.assign(domain, { provider: "RESEND", resendApiKey: null });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+
+    await expect(sendCampaign("campaign_1")).rejects.toThrow(/no Resend API key/);
+    expect(mockDb.campaign.update).not.toHaveBeenCalled();
+  });
+
+  it("allows RESEND at or below the daily limit", async () => {
+    Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+    mockDb.contact.count.mockResolvedValue(100);
+
+    await sendCampaign("campaign_1");
+
+    expect(mockDb.campaign.update).toHaveBeenCalled();
+    expect(mockQueueAdd).toHaveBeenCalled();
+  });
+
+  it("rejects a RESEND campaign over the daily limit", async () => {
+    Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+    mockDb.contact.count.mockResolvedValue(101);
+
+    await expect(sendCampaign("campaign_1")).rejects.toThrow(
+      /exceeds the Resend daily limit/,
+    );
+    expect(mockDb.campaign.update).not.toHaveBeenCalled();
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
+  it("honors RESEND_DAILY_LIMIT and falls back to 100 when unparseable", async () => {
+    Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+
+    process.env.RESEND_DAILY_LIMIT = "10";
+    mockDb.contact.count.mockResolvedValue(11);
+    await expect(sendCampaign("campaign_1")).rejects.toThrow(/10 emails\/day/);
+
+    process.env.RESEND_DAILY_LIMIT = "not-a-number";
+    mockDb.contact.count.mockResolvedValue(101);
+    await expect(sendCampaign("campaign_1")).rejects.toThrow(/100 emails\/day/);
+
+    delete process.env.RESEND_DAILY_LIMIT;
+  });
+
+  it("rejects scheduling an over-limit RESEND campaign", async () => {
+    Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+    mockDb.contact.count.mockResolvedValue(101);
+
+    await expect(
+      scheduleCampaign({ campaignId: "campaign_1", teamId: 7 }),
+    ).rejects.toThrow(/exceeds the Resend daily limit/);
+    expect(mockDb.campaign.update).not.toHaveBeenCalled();
   });
 });

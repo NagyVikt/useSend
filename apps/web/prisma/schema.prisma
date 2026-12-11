@@ -235,6 +235,7 @@ model Domain {
   provider      EmailProvider @default(SES)
   resendApiKey  String?
   resendDomainId String?
+  resendWebhookId String?
   resendWebhookSecret String?
   isVerifying   Boolean      @default(false)
   createdAt     DateTime     @default(now())
