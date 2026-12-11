@@ -211,6 +211,11 @@ enum DomainStatus {
   TEMPORARY_FAILURE
 }
 
+enum EmailProvider {
+  SES
+  RESEND
+}
+
 model Domain {
   id            Int          @id @default(autoincrement())
   name          String       @unique
@@ -227,6 +232,10 @@ model Domain {
   errorMessage  String?
   subdomain     String?
   sesTenantId   String?
+  provider      EmailProvider @default(SES)
+  resendApiKey  String?
+  resendDomainId String?
+  resendWebhookSecret String?
   isVerifying   Boolean      @default(false)
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
@@ -275,6 +284,7 @@ enum EmailStatus {
 model Email {
   id           String       @id @default(cuid())
   sesEmailId   String?      @unique
+  resendEmailId String?     @unique
   from         String
   to           String[]
   replyTo      String[]
@@ -383,6 +393,7 @@ enum CampaignStatus {
 
 model Campaign {
   id                 String         @id @default(cuid())
+  provider           EmailProvider?
   name               String
   teamId             Int
   from               String
