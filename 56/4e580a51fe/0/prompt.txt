@@ -1,0 +1,68 @@
+# Task A: Resend as a second sending provider — schema, secret storage, Resend client
+
+Repo: /home/deadpool/Documents/useSend-wt-resend (git worktree, branch feat/resend-provider, based on
+webu/production). Monorepo; the app is `apps/web` (Next.js, Prisma, tRPC, Vitest). Deps are installed.
+Do not commit, do not push. Do not run migrations against any real database; create the migration SQL file only.
+
+## Goal
+useSend sends only through AWS SES. We are adding Resend (resend.com) as a per-domain provider: a domain is
+either SES (existing behaviour, paid) or RESEND (free tier; each domain uses its own Resend API key, because
+Resend's free plan allows one domain per account). This task builds the foundation the other tasks use.
+
+## You own ONLY these files
+- `apps/web/prisma/schema.prisma`
+- `apps/web/prisma/migrations/<new timestamp>_resend_provider/migration.sql` (new; timestamp after
+  `20261110130000_add_feedback`, e.g. `20261211100000_resend_provider`)
+- `apps/web/src/server/crypto/secret-box.ts` + `secret-box.unit.test.ts` (new)
+- `apps/web/src/server/resend/resend.ts` + `resend.unit.test.ts` (new)
+- `apps/web/src/env.js` (only to add the new optional env var)
+Do not touch any other file (other workers own email-queue-service, domain-service, campaign-service, routes, UI).
+
+## 1. Schema
+- `enum EmailProvider { SES RESEND }`
+- `Domain`: `provider EmailProvider @default(SES)`, `resendApiKey String?` (encrypted with secret-box, never
+  plaintext), `resendDomainId String?`.
+- `Campaign`: `provider EmailProvider?` (null = use the domain's provider). Find the Campaign model and add it.
+- `Email`: `resendEmailId String? @unique` (Resend's message id, analogous to `sesEmailId`).
+- Migration SQL must be additive only (CREATE TYPE, ALTER TABLE ADD COLUMN, unique index). Then run
+  `pnpm exec prisma generate` in apps/web and `pnpm exec prisma validate`.
+
+## 2. secret-box (`src/server/crypto/secret-box.ts`)
+AES-256-GCM. `encryptSecret(plain: string): string` → `v1:<iv b64>:<tag b64>:<ciphertext b64>`;
+`decryptSecret(boxed: string): string`. Key: `env.SECRET_ENCRYPTION_KEY` (new OPTIONAL env, 64 hex chars or any
+string → SHA-256 of it); if unset, derive from `NEXTAUTH_SECRET` via SHA-256 with a fixed context string
+("usesend:secret-box:v1"). Throw a clear error if neither exists. Add `SECRET_ENCRYPTION_KEY` to `env.js`
+(server schema, optional, and runtimeEnv). Unit tests: roundtrip, tamper detection (modified ciphertext/tag
+throws), different IV per call.
+
+## 3. Resend client (`src/server/resend/resend.ts`)
+Plain `fetch` against `https://api.resend.com` (no new npm dependency). Bearer = the domain's decrypted key.
+Functions (typed, small, each with a short comment):
+- `createResendDomain(apiKey, name, region?)` → `{ id, records: DnsRecord[] }` (POST /domains)
+- `getResendDomain(apiKey, id)` → `{ id, status, records }` (GET /domains/{id})
+- `verifyResendDomain(apiKey, id)` (POST /domains/{id}/verify)
+- `deleteResendDomain(apiKey, id)` (DELETE /domains/{id})
+- `sendResendEmail(apiKey, payload)` → `{ id }` (POST /emails). Payload: from, to[], cc?, bcc?, replyTo?, subject,
+  html?, text?, headers? (Record), attachments? ({ filename, content base64 }[]), tags?. Support an
+  `idempotencyKey` → `Idempotency-Key` header.
+- `sendResendBatch(apiKey, payloads[])` → `{ ids: string[] }` (POST /emails/batch, max 100 per call; throw if more).
+- `mapResendDomainStatus(status)` → the app's existing `DomainStatus` enum (`not_started`→NOT_STARTED,
+  `pending`→PENDING, `verified`→SUCCESS, `failed`→FAILED, `temporary_failure`→TEMPORARY_FAILURE, default PENDING).
+- Map Resend DNS records to the app's existing DNS record type — find `DomainDnsRecord` (used by
+  `buildDnsRecords` in src/server/service/domain-service.ts) and return records in that shape
+  (`mapResendRecords`). Read its definition; do not change it.
+- Errors: a `ResendApiError` with `status`, `name`, `message` from Resend's JSON error body; 429 and 5xx marked
+  `retryable: true`.
+Unit tests with a mocked global fetch: success paths, error mapping (422, 429, 500), batch >100 throws,
+status/record mapping.
+
+## Done when (run and report output)
+- `pnpm exec prisma validate` and `pnpm exec prisma generate` (apps/web) pass.
+- `pnpm exec vitest run -c vitest.unit.config.ts src/server/crypto src/server/resend` passes.
+- `pnpm exec tsc --noEmit -p .` in apps/web: report whether it passes; if it fails, show only errors in YOUR files
+  (pre-existing errors elsewhere are not yours — say how many).
+- Report: files created/changed, the exported function signatures, and the test output.
+
+---
+
+Addition to the schema task: also add Domain.resendWebhookSecret String? (stores the Resend webhook signing secret, encrypted with secret-box like resendApiKey), include it in the migration SQL. In resend.ts also add createResendWebhook(apiKey, endpointUrl, events: string[]) -> { id, signingSecret } (POST /webhooks) and deleteResendWebhook(apiKey, id) (DELETE /webhooks/{id}), same error handling, with unit tests.
