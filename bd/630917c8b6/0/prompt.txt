@@ -1,0 +1,45 @@
+# Task B: send RESEND-provider emails through Resend in the email queue
+
+Repo: /home/deadpool/Documents/useSend-wt-resend (worktree, branch feat/resend-provider). App: apps/web.
+Do not commit, do not push. Never call the real Resend API (mock fetch / the resend module in tests).
+
+## Context (already done by task A — read these files first)
+- `prisma/schema.prisma`: `enum EmailProvider { SES RESEND }`; `Domain.provider`, `Domain.resendApiKey`
+  (encrypted), `Domain.resendDomainId`; `Campaign.provider EmailProvider?` (null = domain's provider);
+  `Email.resendEmailId String? @unique`.
+- `src/server/crypto/secret-box.ts`: `decryptSecret(boxed)`.
+- `src/server/resend/resend.ts`: `sendResendEmail(apiKey, payload)` → `{ id }`, `ResendApiError` (`retryable`).
+
+## You own ONLY
+`apps/web/src/server/service/email-queue-service.ts` and a new
+`apps/web/src/server/service/email-queue-resend.unit.test.ts`. Touch nothing else.
+
+## Required behaviour (in `executeEmail`)
+1. Resolve the provider: `campaign?.provider ?? domain?.provider ?? "SES"` (load the campaign's `provider`
+   only when `email.campaignId` is set; one small query).
+2. RESEND path:
+   - Skip `getConfigurationSetName` (SES only) — today it returns early when there is no configuration set;
+     that early return must apply to SES only.
+   - Keep everything shared: subject variable replacement, text fallback, limit check, FAILED event on error.
+   - Build headers: the custom headers, plus for bulk/campaign mail `List-Unsubscribe: <unsubUrl>` and
+     `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (mirror what `sendRawEmail` in src/server/aws/ses.ts does
+     for `unsubUrl`/`isBulk` — read it), and `In-Reply-To`/`References` when `inReplyToMessageId` is set.
+   - Attachments: convert the stored attachments to Resend's `{ filename, content }` (base64) — check the
+     `EmailAttachment` type and how ses.ts reads them.
+   - `idempotencyKey`: `email.id`.
+   - Call `sendResendEmail(decryptSecret(domain.resendApiKey), payload)`. Missing key → FAILED event with a
+     clear error ("Resend API key missing for domain").
+   - On success: `db.email.update({ resendEmailId: id, text, attachments: null, headers: null })`.
+   - `ResendApiError` with `retryable: true` (429/5xx): rethrow so BullMQ retries the job (check how the worker
+     handles thrown errors / attempts — `createQueueAndWorker`; the existing SES path swallows errors into a FAILED
+     event, keep that for non-retryable errors). Non-retryable → FAILED event as today, including Resend's message.
+3. SES path: unchanged behaviour.
+4. Reply threading: when looking up `replyEmail`, use `sesEmailId ?? resendEmailId`.
+
+## Done when (run, report output)
+- Unit tests in the new test file (mock db, resend module, secret-box): RESEND success stores resendEmailId;
+  campaign provider override wins over domain provider; missing key → FAILED; retryable error is rethrown;
+  non-retryable → FAILED event; SES path still calls sendRawEmail (mock it).
+- `pnpm exec vitest run -c vitest.unit.config.ts src/server/service/email-queue-resend.unit.test.ts` passes, and
+  the whole `pnpm test:unit` (apps/web) still passes (baseline: 37 files, 348 tests, all green).
+- Report: diff summary + test output.
