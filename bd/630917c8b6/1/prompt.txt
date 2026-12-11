@@ -1,0 +1,41 @@
+# Task C: Resend webhook endpoint → email events (like the SES callback)
+
+Repo: /home/deadpool/Documents/useSend-wt-resend (worktree, branch feat/resend-provider). App: apps/web.
+Do not commit, do not push.
+
+## Context (done by task A — read first)
+- `Domain.resendWebhookSecret String?` (encrypted, `decryptSecret` in src/server/crypto/secret-box.ts),
+  `Email.resendEmailId String? @unique`, `Domain.provider` (SES | RESEND).
+- SES events arrive at `src/app/api/ses_callback/route.ts` and are parsed by
+  `src/server/service/ses-hook-parser.ts` (status mapping, race-safe latestStatus update, suppression on
+  bounce/complaint, customer webhooks via `emailStatusToEvent`, click/open data). READ BOTH FULLY.
+
+## You own ONLY
+- new `apps/web/src/app/api/resend_callback/[domainId]/route.ts`
+- new `apps/web/src/server/service/resend-hook-parser.ts` + `resend-hook-parser.unit.test.ts`
+- new `apps/web/src/server/resend/svix-verify.ts` + `svix-verify.unit.test.ts`
+- `apps/web/src/server/service/ses-hook-parser.ts`: ONLY adding `export` to existing helpers you need to reuse
+  (no logic changes). Reuse beats copy: the status update / suppression / webhook-emit logic must be shared.
+
+## Required behaviour
+1. `svix-verify.ts`: verify Resend (svix) signatures without a dependency: headers `svix-id`,
+   `svix-timestamp`, `svix-signature` (space-separated `v1,<base64>` entries); secret `whsec_<base64>`;
+   signed content `${id}.${timestamp}.${rawBody}`, HMAC-SHA256, constant-time compare; reject timestamps older
+   or newer than 5 minutes. Unit tests with a known vector you compute in the test.
+2. Route `POST /api/resend_callback/[domainId]`: read raw body, load the domain (provider RESEND, has secret) →
+   401 on bad/missing signature, 404 unknown domain, 200 `{ ok: true }` on success (also for ignored event
+   types). Never log the secret or full payload bodies with recipient data beyond what the SES route logs.
+3. `resend-hook-parser.ts`: map Resend event `type` to the app's `EmailStatus` (check the enum in schema.prisma):
+   `email.sent`→SENT, `email.delivered`→DELIVERED, `email.delivery_delayed`→DELIVERY_DELAYED,
+   `email.bounced`→BOUNCED, `email.complained`→COMPLAINED, `email.opened`→OPENED, `email.clicked`→CLICKED,
+   `email.failed`→FAILED (use the closest existing enum values; read them). Find the email by
+   `resendEmailId = data.email_id`; unknown → ignore with a log line. Bounce/complaint → same suppression and
+   customer webhook behaviour as SES. Click: store the link like SES does.
+4. Idempotency: Resend may redeliver; a duplicate `svix-id` must not create a second event (use the existing
+   idempotency/claim helpers if ses-hook-parser has them — e.g. `ses-outcome-claims` style; otherwise a unique
+   check on (emailId, status, occurredAt)).
+
+## Done when (run, report output)
+- `pnpm exec vitest run -c vitest.unit.config.ts src/server/resend/svix-verify.unit.test.ts src/server/service/resend-hook-parser.unit.test.ts` passes.
+- `pnpm test:unit` in apps/web still passes (baseline 37 files / 348 tests green).
+- Report: diff summary + test output.

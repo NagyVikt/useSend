@@ -3,7 +3,7 @@
   "checkpoint_id": "bd630917c8b6",
   "strategy": "manual-commit",
   "branch": "feat/resend-provider",
-  "checkpoints_count": 1,
+  "checkpoints_count": 2,
   "files_touched": [
     "apps/web/src/app/(dashboard)/domains/[domainId]/page.tsx",
     "apps/web/src/app/(dashboard)/domains/add-domain.tsx",
@@ -34,24 +34,31 @@
       "compact_transcript": "/bd/630917c8b6/0/transcript.jsonl",
       "content_hash": "/bd/630917c8b6/0/content_hash.txt",
       "prompt": "/bd/630917c8b6/0/prompt.txt"
+    },
+    {
+      "metadata": "/bd/630917c8b6/1/metadata.json",
+      "transcript": "/bd/630917c8b6/1/full.jsonl",
+      "compact_transcript": "/bd/630917c8b6/1/transcript.jsonl",
+      "content_hash": "/bd/630917c8b6/1/content_hash.txt",
+      "prompt": "/bd/630917c8b6/1/prompt.txt"
     }
   ],
   "token_usage": {
-    "input_tokens": 24,
-    "cache_creation_tokens": 49908,
-    "cache_read_tokens": 601851,
-    "output_tokens": 9098,
-    "api_call_count": 12
+    "input_tokens": 42,
+    "cache_creation_tokens": 106004,
+    "cache_read_tokens": 1063013,
+    "output_tokens": 22842,
+    "api_call_count": 21
   },
   "redaction": {
-    "replacements": 1,
+    "replacements": 2,
     "layers": {
       "betterleaks": 0,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 1,
+      "entropy": 2,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
