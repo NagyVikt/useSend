@@ -37,7 +37,25 @@ import { api } from "~/trpc/react";
 const domainSchema = z.object({
   domain: z.string().trim().min(1, "Domain is required"),
   region: z.string().optional(),
+  provider: z.enum(["SES", "RESEND"]),
+  resendApiKey: z.string().trim().optional(),
 });
+
+const providerOptions = [
+  {
+    value: "RESEND",
+    title: "Resend",
+    badge: "Free",
+    description:
+      "Free — uses your own Resend API key (1 domain per Resend account)",
+  },
+  {
+    value: "SES",
+    title: "useSend (SES)",
+    badge: "Paid",
+    description: "Paid plan — sending through useSend's managed Amazon SES",
+  },
+] as const;
 
 const domainTip =
   "Use subdomains to separate transactional and marketing email.";
@@ -51,9 +69,16 @@ export default function AddDomain() {
   const utils = api.useUtils();
   const form = useForm<z.infer<typeof domainSchema>>({
     resolver: zodResolver(domainSchema),
-    defaultValues: { domain: "", region: "" },
+    defaultValues: {
+      domain: "",
+      region: "",
+      provider: "RESEND",
+      resendApiKey: "",
+    },
   });
   const domainName = useWatch({ control: form.control, name: "domain" }).trim();
+  const provider = useWatch({ control: form.control, name: "provider" });
+  const isResend = provider === "RESEND";
   const regions = regionQuery.data ?? [];
   const singleRegion = regions.length === 1 ? regions[0] : undefined;
   const limit = limitsQuery.data;
@@ -70,6 +95,33 @@ export default function AddDomain() {
       return;
     }
 
+    if (values.provider === "RESEND") {
+      if (!/^re_[A-Za-z0-9_-]{8,}$/.test(values.resendApiKey ?? "")) {
+        form.setError(
+          "resendApiKey",
+          { message: "Enter a valid Resend API key (starts with re_)" },
+          { shouldFocus: true },
+        );
+        return;
+      }
+
+      addDomainMutation.mutate(
+        {
+          name: values.domain,
+          provider: "RESEND",
+          resendApiKey: values.resendApiKey,
+        },
+        {
+          onSuccess: (domain) => {
+            void utils.domain.domains.invalidate();
+            router.push(`/domains/${domain.id}`);
+          },
+          onError: (error) => toast.error(error.message),
+        },
+      );
+      return;
+    }
+
     const region = singleRegion || values.region;
     if (!region || !regions.includes(region)) {
       form.setError(
@@ -81,7 +133,7 @@ export default function AddDomain() {
     }
 
     addDomainMutation.mutate(
-      { name: values.domain, region },
+      { name: values.domain, region, provider: "SES" },
       {
         onSuccess: (domain) => {
           void utils.domain.domains.invalidate();
@@ -93,24 +145,14 @@ export default function AddDomain() {
   }
 
   const isLoading = regionQuery.isLoading || limitsQuery.isLoading;
-  const availabilityError = regionQuery.isError
+  const sesBlockedByLimit = !isResend && !!limit?.isLimitReached;
+  const availabilityError = isResend
+    ? null
+    : regionQuery.isError
     ? "Sending regions couldn't be loaded. Refresh and try again."
     : !isLoading && regions.length === 0
       ? "No sending region is configured. Ask your administrator to configure SES."
       : null;
-
-  if (limit?.isLimitReached) {
-    return (
-      <div className="space-y-3">
-        <p role="status" className="text-sm text-muted-foreground">
-          Your team has reached its domain limit.
-        </p>
-        <Button type="button" onClick={() => openUpgradeModal(limit.reason)}>
-          View upgrade options
-        </Button>
-      </div>
-    );
-  }
 
   return (
     <div className="grid items-start gap-8 min-[1100px]:grid-cols-2 min-[1100px]:gap-12 xl:gap-16">
@@ -119,6 +161,52 @@ export default function AddDomain() {
           onSubmit={form.handleSubmit(onDomainAdd)}
           className="min-w-0 space-y-5"
         >
+          <FormField
+            control={form.control}
+            name="provider"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Sending provider</FormLabel>
+                <div
+                  role="radiogroup"
+                  aria-label="Sending provider"
+                  className="grid gap-3 sm:grid-cols-2"
+                >
+                  {providerOptions.map((option) => {
+                    const selected = field.value === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => field.onChange(option.value)}
+                        className={`rounded-xl border p-3 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                          selected
+                            ? "border-foreground bg-muted/60"
+                            : "border-border/70 hover:bg-muted/30"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold">
+                            {option.title}
+                          </span>
+                          <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                            {option.badge}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                          {option.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
           <FormField
             control={form.control}
             name="domain"
@@ -163,7 +251,34 @@ export default function AddDomain() {
             )}
           />
 
-          {regions.length > 1 && (
+          {isResend && (
+            <FormField
+              control={form.control}
+              name="resendApiKey"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Resend API key</FormLabel>
+                  <FormControl>
+                    <Input
+                      type="password"
+                      className="h-9 rounded-xl bg-muted/40"
+                      placeholder="re_…"
+                      autoComplete="off"
+                      spellCheck={false}
+                      {...field}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    Needs full access. The key is stored encrypted and never
+                    shown again.
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
+
+          {!isResend && regions.length > 1 && (
             <FormField
               control={form.control}
               name="region"
@@ -203,7 +318,7 @@ export default function AddDomain() {
               Advanced options
             </summary>
             <div className="space-y-3 pb-1 pt-4 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:duration-200">
-              {singleRegion && (
+              {!isResend && singleRegion && (
                 <div className="space-y-2">
                   <label
                     htmlFor="domain-region"
@@ -231,10 +346,25 @@ export default function AddDomain() {
               {availabilityError}
             </p>
           )}
-          {isLoading && (
+          {isLoading && !isResend && (
             <p role="status" className="text-sm text-muted-foreground">
               Checking available sending regions…
             </p>
+          )}
+          {sesBlockedByLimit && limit && (
+            <div className="space-y-3">
+              <p role="status" className="text-sm text-muted-foreground">
+                Your team has reached its useSend (SES) domain limit. Resend
+                domains are not limited.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => openUpgradeModal(limit.reason)}
+              >
+                View upgrade options
+              </Button>
+            </div>
           )}
           <Button
             className="h-8 gap-1 rounded-xl px-3 motion-safe:active:scale-[0.98]"
@@ -242,7 +372,8 @@ export default function AddDomain() {
             disabled={
               addDomainMutation.isPending ||
               addDomainMutation.isSuccess ||
-              isLoading ||
+              (!isResend && isLoading) ||
+              sesBlockedByLimit ||
               !!availabilityError
             }
           >

@@ -5,6 +5,7 @@ import { env } from "~/env";
 import {
   Campaign,
   Contact,
+  EmailProvider,
   EmailStatus,
   UnsubscribeReason,
 } from "@prisma/client";
@@ -67,6 +68,104 @@ function sanitizeAddressList(addresses?: string | string[]) {
   return list
     .map((address) => address.trim())
     .filter((address) => address.length > 0);
+}
+
+const DEFAULT_RESEND_DAILY_LIMIT = 100;
+
+/**
+ * Resend free tier sends cap. Env-overridable; falls back to 100 when unset or
+ * unparseable so a bad env value never silently allows unlimited sending.
+ */
+export function getResendDailyLimit(): number {
+  const raw = process.env.RESEND_DAILY_LIMIT;
+  if (!raw) {
+    return DEFAULT_RESEND_DAILY_LIMIT;
+  }
+
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_RESEND_DAILY_LIMIT;
+  }
+
+  return parsed;
+}
+
+/**
+ * Count emails already sent today (UTC day) on a Resend-configured domain.
+ * An email counts as sent via Resend when it has a `resendEmailId` (the Resend
+ * id is stored after send completes), or when it was created via a domain whose
+ * provider is RESEND (for in-flight emails whose Resend id hasn't arrived yet).
+ * Used so a campaign send can't push the domain over `RESEND_DAILY_LIMIT`.
+ */
+async function countResendEmailsSentToday(domainId: number, domain?: { provider: EmailProvider }): Promise<number> {
+  const todayStart = new Date();
+  todayStart.setUTCHours(0, 0, 0, 0);
+  const todayEnd = new Date(todayStart);
+  todayEnd.setUTCDate(todayEnd.getUTCDate() + 1);
+
+  // If domain info not provided, fetch it
+  const domainInfo = domain ?? (await db.domain.findUnique({
+    where: { id: domainId },
+    select: { provider: true },
+  }));
+
+  if (domainInfo?.provider !== "RESEND") {
+    // If domain is not RESEND, we only count emails with resendEmailId
+    return db.email.count({
+      where: {
+        domainId,
+        createdAt: { gte: todayStart, lt: todayEnd },
+        resendEmailId: { not: null },
+      },
+    });
+  }
+
+  // Domain is RESEND: count all emails created today via this domain
+  // This includes both emails with resendEmailId and those without (in-flight)
+  return db.email.count({
+    where: {
+      domainId,
+      createdAt: { gte: todayStart, lt: todayEnd },
+    },
+  });
+}
+
+type SendingDomain = {
+  name: string;
+  provider: EmailProvider;
+  resendApiKey: string | null;
+};
+
+/**
+ * Resolve the effective sending provider for a campaign and validate that the
+ * domain can actually send through it. Returns the effective provider.
+ */
+function resolveCampaignSendingProvider(
+  campaign: Pick<Campaign, "provider" | "domainId">,
+  domain: SendingDomain,
+): EmailProvider {
+  const effectiveProvider =
+    campaign.provider ?? domain.provider;
+
+  if (effectiveProvider === "RESEND") {
+    if (domain.provider !== "RESEND") {
+      throw new Error(
+        `Cannot send campaign via Resend: domain "${domain.name}" is configured for SES only. Use "useSend / SES" as the sending provider, or switch the domain to Resend.`,
+      );
+    }
+
+    if (!domain.resendApiKey) {
+      throw new Error(
+        `Cannot send campaign via Resend: no Resend API key is stored for domain "${domain.name}". Add a Resend key to the domain first, or use SES.`,
+      );
+    }
+  } else if (effectiveProvider === "SES" && domain.provider !== "SES") {
+    throw new Error(
+      `Cannot send campaign via SES: domain "${domain.name}" is configured for Resend. Use Resend as the sending provider, or switch the domain to SES.`,
+    );
+  }
+
+  return effectiveProvider;
 }
 
 async function prepareCampaignHtml(
@@ -178,6 +277,7 @@ export async function createCampaignFromApi({
   cc,
   bcc,
   batchSize,
+  provider,
 }: {
   teamId: number;
   apiKeyId?: number;
@@ -192,6 +292,7 @@ export async function createCampaignFromApi({
   cc?: string | string[];
   bcc?: string | string[];
   batchSize?: number;
+  provider?: EmailProvider | null;
 }) {
   if (!content && !html) {
     throw new UnsendApiError({
@@ -277,6 +378,7 @@ export async function createCampaignFromApi({
       teamId,
       domainId: domain.id,
       ...(typeof batchSize === "number" ? { batchSize } : {}),
+      ...(provider !== undefined ? { provider } : {}),
     },
   });
 
@@ -333,7 +435,7 @@ export async function getCampaignForTeam({
 }
 
 export async function sendCampaign(id: string) {
-  let campaign = await db.campaign.findUnique({
+  const campaign = await db.campaign.findUnique({
     where: { id },
   });
 
@@ -342,7 +444,6 @@ export async function sendCampaign(id: string) {
   }
 
   const prepared = await prepareCampaignHtml(campaign);
-  campaign = prepared.campaign;
   const html = prepared.html;
 
   if (!campaign.contactBookId) {
@@ -362,10 +463,33 @@ export async function sendCampaign(id: string) {
     throw new Error("Campaign must include an unsubscribe link before sending");
   }
 
+  const domain = await db.domain.findUnique({
+    where: { id: campaign.domainId },
+    select: { id: true, name: true, provider: true, resendApiKey: true },
+  });
+
+  if (!domain) {
+    throw new Error("Domain not found");
+  }
+
+  const effectiveProvider = resolveCampaignSendingProvider(campaign, domain);
+
   // Count subscribed contacts for total, don't load all into memory
   const total = await db.contact.count({
     where: { contactBookId: campaign.contactBookId, subscribed: true },
   });
+
+  if (effectiveProvider === "RESEND") {
+    const resendDailyLimit = getResendDailyLimit();
+
+    const sentToday = await countResendEmailsSentToday(domain.id, { provider: domain.provider });
+
+    if (total + sentToday > resendDailyLimit) {
+      throw new Error(
+        `Cannot send campaign via Resend: ${total} recipients plus ${sentToday} already sent today via Resend exceeds the daily limit of ${resendDailyLimit} emails/day. Use "useSend / SES" for larger lists, or reduce the recipient list.`,
+      );
+    }
+  }
 
   // Mark as scheduled (or keep running if already running), set totals and scheduledAt if not set
   await db.campaign.update({
@@ -453,6 +577,35 @@ export async function scheduleCampaign({
       code: "BAD_REQUEST",
       message: "No subscribed contacts to send",
     });
+  }
+
+  const domain = await db.domain.findUnique({
+    where: { id: campaign.domainId },
+    select: { id: true, name: true, provider: true, resendApiKey: true },
+  });
+
+  if (!domain) {
+    throw new UnsendApiError({
+      code: "NOT_FOUND",
+      message: "Domain not found",
+    });
+  }
+
+  const effectiveProvider = resolveCampaignSendingProvider(campaign, domain);
+
+  if (effectiveProvider === "RESEND") {
+    const resendDailyLimit = getResendDailyLimit();
+
+    const sentToday = await countResendEmailsSentToday(domain.id, { provider: domain.provider });
+
+    if (total + sentToday > resendDailyLimit) {
+      throw new UnsendApiError({
+        code: "BAD_REQUEST",
+        message:
+          `Cannot send campaign via Resend: ${total} recipients plus ${sentToday} already sent today via Resend exceeds the daily limit of ${resendDailyLimit} emails/day. ` +
+          `Use "useSend / SES" for larger lists, or reduce the recipient list.`,
+      });
+    }
   }
 
   const scheduledAt = scheduledAtInput

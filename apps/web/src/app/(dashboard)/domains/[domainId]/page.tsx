@@ -10,7 +10,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@usesend/ui/src/breadcrumb";
-import { DomainStatusBadge } from "../domain-badge";
+import { DomainStatusBadge, ProviderBadge } from "../domain-badge";
 import {
   Table,
   TableBody,
@@ -25,6 +25,7 @@ import { Switch } from "@usesend/ui/src/switch";
 import DeleteDomain from "./delete-domain";
 import SendTestMail from "./send-test-mail";
 import { Button } from "@usesend/ui/src/button";
+import { Input } from "@usesend/ui/src/input";
 import Link from "next/link";
 import { toast } from "@usesend/ui/src/toaster";
 import type { inferRouterOutputs } from "@trpc/server";
@@ -97,6 +98,9 @@ export default function DomainItemPage({
                   status={domainQuery.data?.status || DomainStatus.NOT_STARTED}
                 />
               </div>
+              {domainQuery.data ? (
+                <ProviderBadge provider={domainQuery.data.provider} />
+              ) : null}
             </div>
             <div className="flex gap-4">
               <div>
@@ -164,6 +168,9 @@ export default function DomainItemPage({
               </TableBody>
             </Table>
           </div>
+          {domainQuery.data?.provider === "RESEND" ? (
+            <ReplaceResendKey domainId={domainQuery.data.id} />
+          ) : null}
           {domainQuery.data ? (
             <DomainSettings domain={domainQuery.data} />
           ) : null}
@@ -172,6 +179,48 @@ export default function DomainItemPage({
     </div>
   );
 }
+
+const ReplaceResendKey: React.FC<{ domainId: number }> = ({ domainId }) => {
+  const [key, setKey] = React.useState("");
+  const utils = api.useUtils();
+  const mutation = api.domain.updateResendApiKey.useMutation({
+    onSuccess: () => {
+      setKey("");
+      void utils.domain.invalidate();
+      toast.success("Resend API key replaced");
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  return (
+    <div className="rounded-lg shadow p-4 border flex flex-col gap-3">
+      <p className="font-semibold text-xl">Resend API key</p>
+      <p className="text-muted-foreground text-sm">
+        The current key is stored encrypted and is never shown. Paste a new key
+        to replace it.
+      </p>
+      <form
+        className="flex gap-2 max-w-md"
+        onSubmit={(e) => {
+          e.preventDefault();
+          mutation.mutate({ id: domainId, resendApiKey: key });
+        }}
+      >
+        <Input
+          type="password"
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+          placeholder="re_…"
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <Button type="submit" variant="outline" disabled={!key || mutation.isPending}>
+          {mutation.isPending ? "Replacing…" : "Replace API key"}
+        </Button>
+      </form>
+    </div>
+  );
+};
 
 const DomainSettings: React.FC<{ domain: DomainResponse }> = ({ domain }) => {
   const updateDomain = api.domain.updateDomain.useMutation();
@@ -215,6 +264,12 @@ const DomainSettings: React.FC<{ domain: DomainResponse }> = ({ domain }) => {
         <p className=" text-muted-foreground text-sm">
           Track any links in your emails content.{" "}
         </p>
+        {domain.provider === "RESEND" ? (
+          <p className="text-xs text-muted-foreground">
+            Tracking for Resend domains is managed in your Resend dashboard;
+            this toggle is only stored in useSend.
+          </p>
+        ) : null}
         <Switch
           checked={clickTracking}
           onCheckedChange={handleClickTrackingChange}

@@ -95,16 +95,19 @@ export const campaignRouter = createTRPCRouter({
         name: z.string(),
         from: z.string(),
         subject: z.string(),
+        provider: z.enum(["SES", "RESEND"]).nullable().optional(),
       }),
     )
     .mutation(async ({ ctx: { db, team }, input }) => {
       const domain = await validateDomainFromEmail(input.from, team.id);
+      const { provider, ...rest } = input;
 
       const campaign = await db.campaign.create({
         data: {
-          ...input,
+          ...rest,
           teamId: team.id,
           domainId: domain.id,
+          ...(provider !== undefined ? { provider } : {}),
         },
       });
 
@@ -122,10 +125,11 @@ export const campaignRouter = createTRPCRouter({
         html: z.string().optional(),
         contactBookId: z.string().optional(),
         replyTo: z.string().array().optional(),
+        provider: z.enum(["SES", "RESEND"]).nullable().optional(),
       }),
     )
     .mutation(async ({ ctx: { db, team, campaign: campaignOld }, input }) => {
-      const { html: htmlInput, campaignId, ...data } = input;
+      const { html: htmlInput, campaignId, provider, ...data } = input;
       if (data.contactBookId) {
         const contactBook = await db.contactBook.findUnique({
           where: { id: data.contactBookId, teamId: team.id },
@@ -162,6 +166,10 @@ export const campaignRouter = createTRPCRouter({
 
       if (htmlToSave !== undefined) {
         campaignUpdateData.html = htmlToSave;
+      }
+
+      if (provider !== undefined) {
+        campaignUpdateData.provider = provider;
       }
 
       const campaign = await db.campaign.update({
@@ -314,4 +322,34 @@ export const campaignRouter = createTRPCRouter({
 
       return { uploadUrl: url, imageUrl };
     }),
+
+  campaignSendCheck: campaignProcedure.query(async ({ ctx: { db, campaign } }) => {
+    const domain = await db.domain.findUnique({
+      where: { id: campaign.domainId },
+      select: { id: true, name: true, provider: true, resendApiKey: true },
+    });
+
+    if (!domain) {
+      throw new TRPCError({
+        code: "NOT_FOUND",
+        message: "Domain not found",
+      });
+    }
+
+    const total = campaign.contactBookId
+      ? await db.contact.count({
+          where: { contactBookId: campaign.contactBookId, subscribed: true },
+        })
+      : 0;
+
+    return {
+      total,
+      effectiveProvider: (campaign.provider ?? domain.provider) as
+        | "SES"
+        | "RESEND",
+      domainProvider: domain.provider,
+      hasResendKey: Boolean(domain.resendApiKey),
+      resendDailyLimit: campaignService.getResendDailyLimit(),
+    };
+  }),
 });

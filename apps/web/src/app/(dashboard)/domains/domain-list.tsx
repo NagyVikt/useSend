@@ -7,7 +7,7 @@ import { Switch } from "@usesend/ui/src/switch";
 import { api } from "~/trpc/react";
 import React from "react";
 import { StatusIndicator } from "./status-indicator";
-import { DomainStatusBadge } from "./domain-badge";
+import { DomainStatusBadge, ProviderBadge } from "./domain-badge";
 import Spinner from "@usesend/ui/src/spinner";
 
 export default function DomainsList() {
@@ -35,7 +35,9 @@ export default function DomainsList() {
   );
 }
 
-const DomainItem: React.FC<{ domain: Domain }> = ({ domain }) => {
+const DomainItem: React.FC<{
+  domain: Omit<Domain, "resendApiKey" | "resendWebhookSecret">;
+}> = ({ domain }) => {
   const updateDomain = api.domain.updateDomain.useMutation();
   const utils = api.useUtils();
 
@@ -81,6 +83,7 @@ const DomainItem: React.FC<{ domain: Domain }> = ({ domain }) => {
               {domain.name}
             </Link>
             <DomainStatusBadge status={domain.status} />
+            <ProviderBadge provider={domain.provider} />
           </div>
 
           <div className="flex flex-col gap-4">

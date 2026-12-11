@@ -10,7 +10,12 @@ import { sendMail } from "~/server/mailer";
 import { getRedis, redisKey } from "~/server/redis";
 import { SesSettingsService } from "./ses-settings-service";
 import { UnsendApiError } from "../public-api/api-error";
-import { ApiKey, DomainStatus, type Domain } from "@prisma/client";
+import {
+  ApiKey,
+  EmailProvider,
+  DomainStatus,
+  type Domain,
+} from "@prisma/client";
 import {
   type DomainPayload,
   type DomainWebhookEventType,
@@ -20,6 +25,18 @@ import { withPlanLimitLock } from "./plan-limit-lock";
 import type { DomainDnsRecord } from "~/types/domain";
 import { parseFromAddress } from "~/server/utils/from-address";
 import { WebhookService } from "./webhook-service";
+import { decryptSecret, encryptSecret } from "~/server/crypto/secret-box";
+import {
+  ResendApiError,
+  createResendDomain,
+  createResendWebhook,
+  deleteResendDomain,
+  deleteResendWebhook,
+  getResendDomain,
+  mapResendDomainStatus,
+  mapResendRecords,
+  verifyResendDomain,
+} from "~/server/resend/resend";
 
 const DOMAIN_STATUS_VALUES = new Set(Object.values(DomainStatus));
 export const DOMAIN_UNVERIFIED_RECHECK_MS = 6 * 60 * 60 * 1000;
@@ -32,7 +49,114 @@ type DomainVerificationState = {
   lastNotifiedStatus: DomainStatus | null;
 };
 
-type DomainWithDnsRecords = Domain & { dnsRecords: DomainDnsRecord[] };
+/** Domain as returned to callers: provider secrets are never included. */
+export type PublicDomain = Omit<Domain, "resendApiKey" | "resendWebhookSecret">;
+
+type DomainWithDnsRecords = PublicDomain & { dnsRecords: DomainDnsRecord[] };
+
+export const RESEND_WEBHOOK_EVENTS = [
+  "email.sent",
+  "email.delivered",
+  "email.delivery_delayed",
+  "email.complained",
+  "email.bounced",
+  "email.opened",
+  "email.clicked",
+  "email.failed",
+];
+
+const RESEND_API_KEY_PATTERN = /^re_[A-Za-z0-9_-]{8,}$/;
+const RESEND_RECORDS_TTL_SECONDS = 10 * 60;
+
+export type CreateDomainOptions = {
+  provider?: "SES" | "RESEND";
+  resendApiKey?: string;
+};
+
+export function stripDomainSecrets<T extends Domain>(
+  domain: T,
+): Omit<T, "resendApiKey" | "resendWebhookSecret"> {
+  const { resendApiKey: _key, resendWebhookSecret: _secret, ...rest } = domain;
+  return rest;
+}
+
+function resendRecordsKey(domainId: number) {
+  return redisKey(`domain:resend-records:${domainId}`);
+}
+
+
+function getResendCredentials(domain: Domain) {
+  if (!domain.resendApiKey || !domain.resendDomainId) {
+    throw new UnsendApiError({
+      code: "BAD_REQUEST",
+      message: "Resend domain is not configured",
+    });
+  }
+  return {
+    apiKey: decryptSecret(domain.resendApiKey),
+    resendDomainId: domain.resendDomainId,
+  };
+}
+
+function resendErrorToApiError(error: unknown, fallback: string) {
+  if (error instanceof ResendApiError) {
+    return new UnsendApiError({
+      code: "BAD_REQUEST",
+      message: `Resend: ${error.message}`,
+    });
+  }
+  return new UnsendApiError({
+    code: "INTERNAL_SERVER_ERROR",
+    message: error instanceof Error ? error.message : fallback,
+  });
+}
+
+async function cacheResendRecords(
+  domainId: number,
+  records: DomainDnsRecord[],
+) {
+  try {
+    await getRedis().set(
+      resendRecordsKey(domainId),
+      JSON.stringify(records),
+      "EX",
+      RESEND_RECORDS_TTL_SECONDS,
+    );
+  } catch (error) {
+    logger.error(
+      { err: error, domainId },
+      "[DomainService]: Failed to cache Resend DNS records",
+    );
+  }
+}
+
+/** Resend DNS records: cached in Redis, fetched from Resend on a cache miss. */
+async function getResendDnsRecords(domain: Domain): Promise<DomainDnsRecord[]> {
+  try {
+    const cached = await getRedis().get(resendRecordsKey(domain.id));
+    if (cached) {
+      return JSON.parse(cached) as DomainDnsRecord[];
+    }
+  } catch (error) {
+    logger.error(
+      { err: error, domainId: domain.id },
+      "[DomainService]: Failed to read cached Resend DNS records",
+    );
+  }
+
+  try {
+    const { apiKey, resendDomainId } = getResendCredentials(domain);
+    const remote = await getResendDomain(apiKey, resendDomainId);
+    await cacheResendRecords(domain.id, remote.records);
+    return remote.records;
+  } catch (error) {
+    logger.error(
+      { err: error, domainId: domain.id },
+      "[DomainService]: Failed to fetch Resend DNS records",
+    );
+    return [];
+  }
+}
 
 type DomainVerificationRefreshResult = DomainWithDnsRecords & {
   verificationError: string | null;
@@ -101,12 +225,18 @@ function buildDnsRecords(domain: Domain): DomainDnsRecord[] {
   ];
 }
 
-function withDnsRecords<T extends Domain>(
+async function withDnsRecords<T extends Domain>(
   domain: T,
-): T & { dnsRecords: DomainDnsRecord[] } {
+  knownResendRecords?: DomainDnsRecord[],
+): Promise<Omit<T, "resendApiKey" | "resendWebhookSecret"> & { dnsRecords: DomainDnsRecord[] }> {
+  const dnsRecords =
+    domain.provider === EmailProvider.RESEND
+      ? (knownResendRecords ?? (await getResendDnsRecords(domain)))
+      : buildDnsRecords(domain);
+
   return {
-    ...domain,
-    dnsRecords: buildDnsRecords(domain),
+    ...stripDomainSecrets(domain),
+    dnsRecords,
   };
 }
 
@@ -194,6 +324,7 @@ async function clearDomainVerificationState(domainId: number) {
     getDomainVerificationKey("last-check", domainId),
     getDomainVerificationKey("last-notified-status", domainId),
     getDomainVerificationKey("has-ever-verified", domainId),
+    resendRecordsKey(domainId),
   );
 }
 
@@ -384,10 +515,111 @@ export async function createDomain(
   name: string,
   region: string,
   sesTenantId?: string,
+  opts?: CreateDomainOptions,
 ) {
+  if (opts?.provider === "RESEND") {
+    // Resend domains are free and do not count against the plan's domain limit.
+    return createResendDomainUnlocked(teamId, name, region, opts.resendApiKey);
+  }
+
   return withPlanLimitLock(teamId, "domain", () =>
     createDomainUnlocked(teamId, name, region, sesTenantId),
   );
+}
+
+async function createResendDomainUnlocked(
+  teamId: number,
+  name: string,
+  region: string,
+  resendApiKey?: string,
+) {
+  const domainStr = tldts.getDomain(name);
+
+  logger.info({ domainStr, name, region }, "Creating Resend domain");
+
+  if (!domainStr) {
+    throw new Error("Invalid domain");
+  }
+
+  const apiKey = resendApiKey?.trim();
+  if (!apiKey || !RESEND_API_KEY_PATTERN.test(apiKey)) {
+    throw new UnsendApiError({
+      code: "BAD_REQUEST",
+      message: "A valid Resend API key (starting with re_) is required",
+    });
+  }
+
+  let remote: Awaited<ReturnType<typeof createResendDomain>>;
+  try {
+    remote = await createResendDomain(apiKey, name);
+  } catch (error) {
+    throw resendErrorToApiError(error, "Failed to create domain in Resend");
+  }
+
+  let domain: Domain | null = null;
+  let webhookId: string | null = null;
+
+  try {
+    domain = await db.domain.create({
+      data: {
+        name,
+        publicKey: "",
+        teamId,
+        subdomain: tldts.getSubdomain(name),
+        region,
+        provider: EmailProvider.RESEND,
+        resendApiKey: encryptSecret(apiKey),
+        resendDomainId: remote.id,
+        dkimSelector: "resend",
+        dkimStatus: DomainStatus.NOT_STARTED,
+        spfDetails: DomainStatus.NOT_STARTED,
+      },
+    });
+
+    const webhook = await createResendWebhook(
+      apiKey,
+      `${env.NEXTAUTH_URL}/api/resend_callback/${domain.id}`,
+      RESEND_WEBHOOK_EVENTS,
+    );
+    webhookId = webhook.id;
+
+    domain = await db.domain.update({
+      where: { id: domain.id },
+      data: {
+        resendWebhookId: webhook.id,
+        resendWebhookSecret: encryptSecret(webhook.signingSecret),
+      },
+    });
+  } catch (error) {
+    logger.error(
+      { err: error, name },
+      "[DomainService]: Resend webhook setup failed, rolling back domain",
+    );
+    if (webhookId) {
+      await deleteResendWebhook(apiKey, webhookId).catch(() => undefined);
+    }
+    await deleteResendDomain(apiKey, remote.id).catch((rollbackError) =>
+      logger.error(
+        { err: rollbackError, name },
+        "[DomainService]: Failed to roll back Resend domain",
+      ),
+    );
+    if (domain) {
+      await db.domain.delete({ where: { id: domain.id } }).catch(() => undefined);
+    }
+    throw new UnsendApiError({
+      code: "INTERNAL_SERVER_ERROR",
+      message: `Could not set up the Resend webhook: ${
+        error instanceof Error ? error.message : "unknown error"
+      }`,
+    });
+  }
+
+  await cacheResendRecords(domain.id, remote.records);
+
+  await emitDomainEvent(domain, "domain.created");
+
+  return withDnsRecords(domain, remote.records);
 }
 
 async function createDomainUnlocked(
@@ -448,6 +680,46 @@ async function createDomainUnlocked(
   return withDnsRecords(domain);
 }
 
+/** Replaces the stored Resend API key after checking it can access the domain. */
+export async function updateResendApiKey(id: number, newKey: string) {
+  const apiKey = newKey.trim();
+  if (!RESEND_API_KEY_PATTERN.test(apiKey)) {
+    throw new UnsendApiError({
+      code: "BAD_REQUEST",
+      message: "A valid Resend API key (starting with re_) is required",
+    });
+  }
+
+  const domain = await db.domain.findUnique({ where: { id } });
+  if (!domain || domain.provider !== EmailProvider.RESEND) {
+    throw new UnsendApiError({
+      code: "NOT_FOUND",
+      message: "Resend domain not found",
+    });
+  }
+  if (!domain.resendDomainId) {
+    throw new UnsendApiError({
+      code: "BAD_REQUEST",
+      message: "Resend domain is not configured",
+    });
+  }
+
+  let remote: Awaited<ReturnType<typeof getResendDomain>>;
+  try {
+    remote = await getResendDomain(apiKey, domain.resendDomainId);
+  } catch (error) {
+    throw resendErrorToApiError(error, "Could not validate the Resend API key");
+  }
+
+  const updated = await db.domain.update({
+    where: { id },
+    data: { resendApiKey: encryptSecret(apiKey) },
+  });
+  await cacheResendRecords(id, remote.records);
+
+  return withDnsRecords(updated, remote.records);
+}
+
 export async function getDomain(id: number, teamId: number) {
   let domain = await db.domain.findUnique({
     where: {
@@ -487,19 +759,47 @@ export async function refreshDomainVerification(
 
   const verificationState = await getDomainVerificationState(domain.id);
   const previousStatus = domain.status;
-  const domainIdentity = await ses.getDomainIdentity(
-    domain.name,
-    domain.region,
-  );
-  const dkimStatus = domainIdentity.DkimAttributes?.Status?.toString();
-  const spfDetails =
-    domainIdentity.MailFromAttributes?.MailFromDomainStatus?.toString();
-  const verificationError =
-    domainIdentity.VerificationInfo?.ErrorType?.toString() ?? null;
-  const verificationStatus = parseDomainStatus(
-    domainIdentity.VerificationStatus?.toString(),
-  );
-  const lastCheckedTime = domainIdentity.VerificationInfo?.LastCheckedTimestamp;
+  let dkimStatus: string | undefined;
+  let spfDetails: string | undefined;
+  let verificationError: string | null;
+  let verificationStatus: DomainStatus;
+  let lastCheckedTime: Date | string | undefined;
+  let resendRecords: DomainDnsRecord[] | undefined;
+
+  if (domain.provider === EmailProvider.RESEND) {
+    const { apiKey, resendDomainId } = getResendCredentials(domain);
+    try {
+      await verifyResendDomain(apiKey, resendDomainId);
+    } catch (error) {
+      // Verification trigger is best-effort; the status read below is authoritative.
+      logger.warn(
+        { err: error, domainId: domain.id },
+        "[DomainService]: Resend verify call failed",
+      );
+    }
+    const remote = await getResendDomain(apiKey, resendDomainId);
+    verificationStatus = mapResendDomainStatus(remote.status);
+    dkimStatus = verificationStatus;
+    spfDetails = verificationStatus;
+    verificationError = null;
+    lastCheckedTime = new Date();
+    resendRecords = remote.records;
+    await cacheResendRecords(domain.id, remote.records);
+  } else {
+    const domainIdentity = await ses.getDomainIdentity(
+      domain.name,
+      domain.region,
+    );
+    dkimStatus = domainIdentity.DkimAttributes?.Status?.toString();
+    spfDetails =
+      domainIdentity.MailFromAttributes?.MailFromDomainStatus?.toString();
+    verificationError =
+      domainIdentity.VerificationInfo?.ErrorType?.toString() ?? null;
+    verificationStatus = parseDomainStatus(
+      domainIdentity.VerificationStatus?.toString(),
+    );
+    lastCheckedTime = domainIdentity.VerificationInfo?.LastCheckedTimestamp;
+  }
   const baseDomain = tldts.getDomain(domain.name);
   const _dmarcRecord = baseDomain ? await getDmarcRecord(baseDomain) : null;
   const dmarcRecord = _dmarcRecord?.[0]?.[0];
@@ -567,7 +867,7 @@ export async function refreshDomainVerification(
     dmarcAdded: Boolean(dmarcRecord),
   } satisfies Domain;
 
-  const domainWithDns = withDnsRecords(normalizedDomain);
+  const domainWithDns = await withDnsRecords(normalizedDomain, resendRecords);
   const normalizedLastCheckedTime =
     lastCheckedTime instanceof Date
       ? lastCheckedTime.toISOString()
@@ -580,7 +880,7 @@ export async function refreshDomainVerification(
       domainWithDns.status === DomainStatus.SUCCESS
         ? "domain.verified"
         : "domain.updated";
-    await emitDomainEvent(domainWithDns, eventType);
+    await emitDomainEvent(updatedDomain, eventType);
   }
 
   return {
@@ -609,7 +909,7 @@ export async function updateDomain(
 
   await emitDomainEvent(updated, "domain.updated");
 
-  return updated;
+  return stripDomainSecrets(updated);
 }
 
 export async function deleteDomain(id: number) {
@@ -621,14 +921,18 @@ export async function deleteDomain(id: number) {
     throw new Error("Domain not found");
   }
 
-  const deleted = await ses.deleteDomain(
-    domain.name,
-    domain.region,
-    domain.sesTenantId ?? undefined,
-  );
+  if (domain.provider === EmailProvider.RESEND) {
+    await deleteResendResources(domain);
+  } else {
+    const deleted = await ses.deleteDomain(
+      domain.name,
+      domain.region,
+      domain.sesTenantId ?? undefined,
+    );
 
-  if (!deleted) {
-    throw new Error("Error in deleting domain");
+    if (!deleted) {
+      throw new Error("Error in deleting domain");
+    }
   }
 
   // API keys restricted to this domain would otherwise fall back to
@@ -652,6 +956,46 @@ export async function deleteDomain(id: number) {
   return deletedRecord;
 }
 
+async function deleteResendResources(domain: Domain) {
+  if (!domain.resendApiKey) {
+    return;
+  }
+  const apiKey = decryptSecret(domain.resendApiKey);
+
+  // Best-effort cleanup: log errors but continue with DB deletion.
+  // We don't want a revoked/rotated key (401/403) or Resend outage (5xx)
+  // to block the user from deleting their domain.
+  const logAndContinue = (error: unknown, resource: string) => {
+    if (error instanceof ResendApiError && error.status === 404) {
+      // 404 means already gone, nothing to do
+      return;
+    }
+    logger.warn(
+      { err: error, domainId: domain.id, resource },
+      "[DomainService]: Resend cleanup failed, continuing with DB deletion",
+    );
+  };
+
+  // Stored on the domain (not in Redis): losing it would orphan the webhook in Resend.
+  const webhookId = domain.resendWebhookId;
+
+  if (webhookId) {
+    await deleteResendWebhook(apiKey, webhookId).catch((error) =>
+      logAndContinue(error, "webhook"),
+    );
+  } else {
+    logger.warn(
+      { domainId: domain.id },
+      "[DomainService]: No stored Resend webhook id, skipping webhook delete",
+    );
+  }
+  if (domain.resendDomainId) {
+    await deleteResendDomain(apiKey, domain.resendDomainId).catch((error) =>
+      logAndContinue(error, "domain"),
+    );
+  }
+}
+
 export async function getDomains(
   teamId: number,
   options?: { domainId?: number },
@@ -666,7 +1010,7 @@ export async function getDomains(
     },
   });
 
-  return domains.map((d) => withDnsRecords(d));
+  return Promise.all(domains.map((d) => withDnsRecords(d)));
 }
 
 async function getDmarcRecord(domain: string) {
