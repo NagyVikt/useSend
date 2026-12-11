@@ -390,15 +390,15 @@ function CampaignEditor({
                     Sending provider
                   </label>
                   <Select
-                    value={provider ?? ""}
+                    value={provider ?? "default"}
                     disabled={isApiCampaign}
                     onValueChange={(val) => {
-                      const next = val || null;
-                      setProvider(next as "SES" | "RESEND" | null);
+                      const next = val === "default" ? null : (val as "SES" | "RESEND");
+                      setProvider(next);
                       updateCampaignMutation.mutate(
                         {
                           campaignId: campaign.id,
-                          provider: next as "SES" | "RESEND" | null,
+                          provider: next,
                         },
                         {
                           onError: () => {
@@ -416,7 +416,7 @@ function CampaignEditor({
                           : "useSend / SES"}
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="">Domain default</SelectItem>
+                      <SelectItem value="default">Domain default</SelectItem>
                       <SelectItem value="RESEND">Resend (free)</SelectItem>
                       <SelectItem value="SES">useSend / SES</SelectItem>
                     </SelectContent>

@@ -5,6 +5,8 @@ const { mockDb, mockRedis, mockWebhookEmit, mockAddSuppression } = vi.hoisted(
   () => ({
     mockDb: {
       $executeRaw: vi.fn(),
+      // Interactive transaction: the callback gets the same mocked client.
+      $transaction: vi.fn(),
       email: { findUnique: vi.fn() },
       emailEvent: { findFirst: vi.fn(), create: vi.fn() },
       dailyEmailUsage: { upsert: vi.fn() },
@@ -65,6 +67,7 @@ const email = {
 beforeEach(() => {
   vi.clearAllMocks();
   mockDb.email.findUnique.mockResolvedValue(email);
+  mockDb.$transaction.mockImplementation(async (fn: any) => fn(mockDb));
   mockDb.emailEvent.findFirst.mockResolvedValue(null);
   mockRedis.set.mockResolvedValue("OK");
   mockRedis.del.mockResolvedValue(1);
@@ -113,11 +116,22 @@ describe("parseResendHook", () => {
     expect(mockDb.email.findUnique).not.toHaveBeenCalled();
   });
 
-  it("ignores unknown emails and emails of another domain", async () => {
+  it("asks Resend to redeliver a recent event for an email not stored yet", async () => {
     mockDb.email.findUnique.mockResolvedValueOnce(null);
-    expect(await run({ type: "email.sent", data: { email_id: "x" } })).toBe(
-      "ignored",
-    );
+    const recent = new Date(Date.now() - 60_000).toISOString();
+    expect(
+      await run({ type: "email.sent", created_at: recent, data: { email_id: "x" } }),
+    ).toBe("retry");
+    expect(mockRedis.set).not.toHaveBeenCalled(); // not claimed: the redelivery must run
+    expect(mockDb.emailEvent.create).not.toHaveBeenCalled();
+  });
+
+  it("ignores old events for unknown emails and emails of another domain", async () => {
+    mockDb.email.findUnique.mockResolvedValueOnce(null);
+    const old = new Date(Date.now() - 60 * 60_000).toISOString();
+    expect(
+      await run({ type: "email.sent", created_at: old, data: { email_id: "x" } }),
+    ).toBe("ignored");
     expect(await run({ type: "email.sent", data: { email_id: "x" } }, "m2", 99)).toBe(
       "ignored",
     );
@@ -132,12 +146,30 @@ describe("parseResendHook", () => {
     expect(mockWebhookEmit).not.toHaveBeenCalled();
   });
 
-  it("releases the claim when processing fails so a retry can succeed", async () => {
-    mockDb.emailEvent.create.mockRejectedValueOnce(new Error("db down"));
+  it("releases the claim when the transaction fails so a retry can succeed", async () => {
+    mockDb.dailyEmailUsage.upsert.mockRejectedValueOnce(new Error("db down"));
     await expect(
       run({ type: "email.delivered", data: { email_id: "re_1" } }),
     ).rejects.toThrow("db down");
     expect(mockRedis.del).toHaveBeenCalledWith("test:resend-hook:msg_1");
+    expect(mockWebhookEmit).not.toHaveBeenCalled(); // no side effects without a commit
+  });
+
+  it("writes the event row first, inside the transaction", async () => {
+    await run({ type: "email.delivered", data: { email_id: "re_1" } });
+    expect(mockDb.$transaction).toHaveBeenCalledTimes(1);
+    const order = (fn: any) => fn.mock.invocationCallOrder[0];
+    expect(order(mockDb.emailEvent.create)).toBeLessThan(order(mockDb.$executeRaw));
+    expect(order(mockDb.emailEvent.create)).toBeLessThan(order(mockDb.dailyEmailUsage.upsert));
+  });
+
+  it("keeps the claim when a side effect fails after the commit (no double count)", async () => {
+    mockWebhookEmit.mockRejectedValueOnce(new Error("customer endpoint down"));
+    expect(await run({ type: "email.delivered", data: { email_id: "re_1" } })).toBe(
+      "processed",
+    );
+    expect(mockRedis.del).not.toHaveBeenCalled();
+    expect(mockDb.dailyEmailUsage.upsert).toHaveBeenCalledTimes(1);
   });
 
   it("suppresses recipients on a permanent bounce", async () => {

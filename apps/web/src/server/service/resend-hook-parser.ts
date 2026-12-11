@@ -1,8 +1,4 @@
-import {
-  EmailStatus,
-  SuppressionReason,
-  type Email,
-} from "@prisma/client";
+import { EmailStatus, SuppressionReason, type Email } from "@prisma/client";
 import { db } from "../db";
 import { env } from "~/env";
 import { logger } from "../logger/log";
@@ -53,7 +49,14 @@ export function mapResendEventType(type: string): EmailStatus | undefined {
 
 const SVIX_CLAIM_TTL_SECONDS = 24 * 60 * 60;
 
-export type ResendHookResult = "processed" | "ignored" | "duplicate";
+export type ResendHookResult = "processed" | "ignored" | "duplicate" | "retry";
+
+/**
+ * The queue stores `resendEmailId` only after Resend's send call returns, so an
+ * early event can arrive before the row knows its id. Such recent events are
+ * answered with "retry" (the route returns 503 and Resend redelivers).
+ */
+export const UNKNOWN_EMAIL_RETRY_WINDOW_MS = 15 * 60 * 1000;
 
 /**
  * Applies a verified Resend webhook event. `svixId` makes redelivery
@@ -74,7 +77,25 @@ export async function parseResendHook(params: {
   }
 
   const email = await db.email.findUnique({ where: { resendEmailId } });
-  if (!email || (email.domainId !== null && email.domainId !== domainId)) {
+  if (email && email.domainId !== null && email.domainId !== domainId) {
+    logger.warn(
+      { resendEmailId, type: event.type },
+      "Resend email belongs to another domain",
+    );
+    return "ignored";
+  }
+  if (!email) {
+    const sentAt = new Date(
+      event.created_at ?? event.data?.created_at ?? Date.now(),
+    ).getTime();
+    const age = Date.now() - (Number.isNaN(sentAt) ? Date.now() : sentAt);
+    if (age < UNKNOWN_EMAIL_RETRY_WINDOW_MS) {
+      logger.info(
+        { resendEmailId, type: event.type },
+        "Resend email not stored yet, asking for redelivery",
+      );
+      return "retry";
+    }
     logger.warn({ resendEmailId, type: event.type }, "Resend email not found");
     return "ignored";
   }
@@ -92,22 +113,41 @@ export async function parseResendHook(params: {
     return "duplicate";
   }
 
+  let committed: CommittedEvent | null;
   try {
-    await applyEvent(email, mailStatus, event);
+    committed = await recordEvent(email, mailStatus, event);
   } catch (error) {
+    // Nothing was committed: release the claim so Resend's retry starts clean.
     await getRedis()
       .del(claimKey)
       .catch(() => undefined);
     throw error;
   }
+  if (committed) {
+    // After the commit the claim stays: side effects are best-effort, so a
+    // failure here never makes a retry count the event twice.
+    await runSideEffects(email, mailStatus, committed);
+  }
   return "processed";
 }
 
-async function applyEvent(
+type CommittedEvent = {
+  occurredAt: string;
+  mailData: any;
+  isHardBounced: boolean;
+  existingMailEvent: boolean;
+  recipients: string[];
+};
+
+/**
+ * The event row, latestStatus and the usage counters in one transaction, the
+ * event row first: either all of them count once or none does.
+ */
+async function recordEvent(
   email: Email,
   mailStatus: EmailStatus,
   event: ResendEvent,
-) {
+): Promise<CommittedEvent | null> {
   const data = event.data ?? {};
   const occurredAt = toIso(event.created_at ?? data.created_at);
 
@@ -120,17 +160,29 @@ async function applyEvent(
     email.latestStatus === mailStatus &&
     mailStatus === EmailStatus.DELIVERY_DELAYED
   ) {
-    return;
+    return null;
   }
 
-  const existingMailEvent =
-    email.campaignId || isEngagementEvent
-      ? await db.emailEvent.findFirst({
-          where: { emailId: email.id, status: mailStatus },
-        })
-      : null;
+  const mailData = buildMailData(email, mailStatus, data, occurredAt);
 
-  await db.$executeRaw`
+  const existingMailEvent = await db.$transaction(async (tx) => {
+    const existing =
+      email.campaignId || isEngagementEvent
+        ? await tx.emailEvent.findFirst({
+            where: { emailId: email.id, status: mailStatus },
+          })
+        : null;
+
+    await tx.emailEvent.create({
+      data: {
+        emailId: email.id,
+        status: mailStatus,
+        data: { provider: "RESEND", type: event.type, ...mailData } as any,
+        teamId: email.teamId,
+      },
+    });
+
+    await tx.$executeRaw`
       UPDATE "Email"
       SET "latestStatus" = CASE
         WHEN ${mailStatus}::text::\"EmailStatus\" > "latestStatus" OR "latestStatus" IS NULL OR "latestStatus" = 'SCHEDULED'::\"EmailStatus\"
@@ -140,10 +192,91 @@ async function applyEvent(
       WHERE id = ${email.id}
     `;
 
+    const isDuplicateEngagement = Boolean(existing) && isEngagementEvent;
+    if (
+      !isDuplicateEngagement &&
+      [
+        "DELIVERED",
+        "OPENED",
+        "CLICKED",
+        "BOUNCED",
+        "COMPLAINED",
+        "SENT",
+      ].includes(mailStatus)
+    ) {
+      const today = new Date().toISOString().split("T")[0] as string;
+      const updateField = mailStatus.toLowerCase();
+      const type = email.campaignId ? "MARKETING" : "TRANSACTIONAL";
+
+      await tx.dailyEmailUsage.upsert({
+        where: {
+          teamId_domainId_date_type: {
+            teamId: email.teamId,
+            domainId: email.domainId ?? 0,
+            date: today,
+            type,
+          },
+        },
+        create: {
+          teamId: email.teamId,
+          domainId: email.domainId ?? 0,
+          date: today,
+          type,
+          delivered: updateField === "delivered" ? 1 : 0,
+          opened: updateField === "opened" ? 1 : 0,
+          clicked: updateField === "clicked" ? 1 : 0,
+          bounced: updateField === "bounced" ? 1 : 0,
+          complained: updateField === "complained" ? 1 : 0,
+          sent: updateField === "sent" ? 1 : 0,
+          hardBounced: isHardBounced ? 1 : 0,
+        },
+        update: {
+          [updateField]: { increment: 1 },
+          ...(isHardBounced ? { hardBounced: { increment: 1 } } : {}),
+        },
+      });
+
+      if (
+        isHardBounced ||
+        updateField === "complained" ||
+        updateField === "delivered"
+      ) {
+        const cumulatedField = isHardBounced ? "hardBounced" : updateField;
+        await tx.cumulatedMetrics.upsert({
+          where: {
+            teamId_domainId: {
+              teamId: email.teamId,
+              domainId: email.domainId ?? 0,
+            },
+          },
+          update: { [cumulatedField]: { increment: BigInt(1) } },
+          create: {
+            teamId: email.teamId,
+            domainId: email.domainId ?? 0,
+            [cumulatedField]: BigInt(1),
+          },
+        });
+      }
+    }
+    return Boolean(existing);
+  });
+
+  const recipients = (data.to?.length ? data.to : email.to) ?? [];
+  return { occurredAt, mailData, isHardBounced, existingMailEvent, recipients };
+}
+
+/** Runs after the commit; each step logs its own failure and never throws. */
+async function runSideEffects(
+  email: Email,
+  mailStatus: EmailStatus,
+  committed: CommittedEvent,
+) {
+  const { occurredAt, mailData, isHardBounced, existingMailEvent, recipients } =
+    committed;
+
   // Resend events carry no per-recipient list for bounces/complaints; the
   // affected recipients are the email's `to` addresses.
   if (isHardBounced || mailStatus === EmailStatus.COMPLAINED) {
-    const recipients = (data.to?.length ? data.to : email.to) ?? [];
     try {
       await Promise.all(
         recipients.map((recipient) =>
@@ -168,126 +301,36 @@ async function applyEvent(
     }
   }
 
-  const isDuplicateEngagement = Boolean(existingMailEvent) && isEngagementEvent;
-
-  if (
-    !isDuplicateEngagement &&
-    ["DELIVERED", "OPENED", "CLICKED", "BOUNCED", "COMPLAINED", "SENT"].includes(
-      mailStatus,
-    )
-  ) {
-    const today = new Date().toISOString().split("T")[0] as string;
-    const updateField = mailStatus.toLowerCase();
-    const type = email.campaignId ? "MARKETING" : "TRANSACTIONAL";
-
-    await db.dailyEmailUsage.upsert({
-      where: {
-        teamId_domainId_date_type: {
-          teamId: email.teamId,
-          domainId: email.domainId ?? 0,
-          date: today,
-          type,
-        },
-      },
-      create: {
-        teamId: email.teamId,
-        domainId: email.domainId ?? 0,
-        date: today,
-        type,
-        delivered: updateField === "delivered" ? 1 : 0,
-        opened: updateField === "opened" ? 1 : 0,
-        clicked: updateField === "clicked" ? 1 : 0,
-        bounced: updateField === "bounced" ? 1 : 0,
-        complained: updateField === "complained" ? 1 : 0,
-        sent: updateField === "sent" ? 1 : 0,
-        hardBounced: isHardBounced ? 1 : 0,
-      },
-      update: {
-        [updateField]: { increment: 1 },
-        ...(isHardBounced ? { hardBounced: { increment: 1 } } : {}),
-      },
-    });
-
-    if (
-      isHardBounced ||
-      updateField === "complained" ||
-      updateField === "delivered"
-    ) {
-      const cumulatedField = isHardBounced ? "hardBounced" : updateField;
-      await db.cumulatedMetrics.upsert({
-        where: {
-          teamId_domainId: {
-            teamId: email.teamId,
-            domainId: email.domainId ?? 0,
-          },
-        },
-        update: { [cumulatedField]: { increment: BigInt(1) } },
-        create: {
-          teamId: email.teamId,
-          domainId: email.domainId ?? 0,
-          [cumulatedField]: BigInt(1),
-        },
-      });
-    }
-  }
-
-  // SES-shaped view of the event so the shared payload/metadata/unsubscribe
-  // helpers behave identically.
-  const bounce = data.bounce;
-  const click = data.click;
-  const mailData: any =
-    mailStatus === EmailStatus.BOUNCED
-      ? {
-          bounceType: normalizeBounceType(bounce?.type),
-          bounceSubType: bounce?.subType ?? "General",
-          bouncedRecipients: [
-            { diagnosticCode: bounce?.message, emailAddress: email.to[0] },
-          ],
-        }
-      : mailStatus === EmailStatus.CLICKED
-        ? {
-            link: click?.link ?? "",
-            timestamp: click?.timestamp ?? occurredAt,
-            userAgent: click?.userAgent,
-            ipAddress: click?.ipAddress,
-          }
-        : mailStatus === EmailStatus.OPENED
-          ? { timestamp: occurredAt }
-          : {};
-
   if (email.campaignId) {
     if (
       mailStatus !== EmailStatus.CLICKED ||
       !String(mailData.link).startsWith(`${env.NEXTAUTH_URL}/unsubscribe`)
     ) {
-      await checkUnsubscribe({
-        contactId: email.contactId!,
-        campaignId: email.campaignId,
-        teamId: email.teamId,
-        event: mailStatus,
-        mailData: {
-          bounce: mailStatus === EmailStatus.BOUNCED ? mailData : undefined,
-        } as SesEvent,
-      });
-
-      if (!existingMailEvent) {
-        await updateCampaignAnalytics(
-          email.campaignId,
-          mailStatus,
-          isHardBounced,
+      try {
+        await checkUnsubscribe({
+          contactId: email.contactId!,
+          campaignId: email.campaignId,
+          teamId: email.teamId,
+          event: mailStatus,
+          mailData: {
+            bounce: mailStatus === EmailStatus.BOUNCED ? mailData : undefined,
+          } as SesEvent,
+        });
+        if (!existingMailEvent) {
+          await updateCampaignAnalytics(
+            email.campaignId,
+            mailStatus,
+            isHardBounced,
+          );
+        }
+      } catch (error) {
+        logger.error(
+          { error, emailId: email.id, mailStatus },
+          "[ResendHookParser]: Campaign bookkeeping failed",
         );
       }
     }
   }
-
-  await db.emailEvent.create({
-    data: {
-      emailId: email.id,
-      status: mailStatus,
-      data: { provider: "RESEND", type: event.type, ...mailData } as any,
-      teamId: email.teamId,
-    },
-  });
 
   try {
     await WebhookService.emit(
@@ -308,6 +351,36 @@ async function applyEvent(
       "[ResendHookParser]: Failed to emit webhook",
     );
   }
+}
+
+// SES-shaped view of the event so the shared payload/metadata/unsubscribe
+// helpers behave identically.
+function buildMailData(
+  email: Email,
+  mailStatus: EmailStatus,
+  data: NonNullable<ResendEvent["data"]>,
+  occurredAt: string,
+): any {
+  const bounce = data.bounce;
+  const click = data.click;
+  return mailStatus === EmailStatus.BOUNCED
+    ? {
+        bounceType: normalizeBounceType(bounce?.type),
+        bounceSubType: bounce?.subType ?? "General",
+        bouncedRecipients: [
+          { diagnosticCode: bounce?.message, emailAddress: email.to[0] },
+        ],
+      }
+    : mailStatus === EmailStatus.CLICKED
+      ? {
+          link: click?.link ?? "",
+          timestamp: click?.timestamp ?? occurredAt,
+          userAgent: click?.userAgent,
+          ipAddress: click?.ipAddress,
+        }
+      : mailStatus === EmailStatus.OPENED
+        ? { timestamp: occurredAt }
+        : {};
 }
 
 function normalizeBounceType(type?: string) {

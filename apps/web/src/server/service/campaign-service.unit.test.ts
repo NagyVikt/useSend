@@ -40,6 +40,9 @@ const { mockDb, mockTx, mockUpdateContactSubscription, mockValidateDomainFromEma
       domain: {
         findUnique: vi.fn(),
       },
+      email: {
+        count: vi.fn(),
+      },
     },
     mockUpdateContactSubscription: vi.fn(),
   };
@@ -379,6 +382,7 @@ describe("sendCampaign / scheduleCampaign provider validation", () => {
     mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain());
     mockDb.domain.findUnique.mockResolvedValue(domain);
     mockDb.contact.count.mockResolvedValue(10);
+    mockDb.email.count.mockResolvedValue(0);
     mockDb.campaign.update.mockResolvedValue({ id: "campaign_1" });
   });
 
@@ -439,10 +443,69 @@ describe("sendCampaign / scheduleCampaign provider validation", () => {
     mockDb.contact.count.mockResolvedValue(101);
 
     await expect(sendCampaign("campaign_1")).rejects.toThrow(
-      /exceeds the Resend daily limit/,
+      /exceeds the daily limit/,
     );
     expect(mockDb.campaign.update).not.toHaveBeenCalled();
     expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
+  it("allows RESEND when recipients plus already-sent today is at the daily limit", async () => {
+    Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+    mockDb.contact.count.mockResolvedValue(60);
+    mockDb.email.count.mockResolvedValue(40);
+    mockDb.domain.findUnique.mockResolvedValue(domain);
+
+    await sendCampaign("campaign_1");
+
+    expect(mockDb.campaign.update).toHaveBeenCalled();
+    expect(mockQueueAdd).toHaveBeenCalled();
+    expect(mockDb.email.count).toHaveBeenCalledWith({
+      where: {
+        domainId: 11,
+        createdAt: { gte: expect.any(Date), lt: expect.any(Date) },
+      },
+    });
+  });
+
+  it("rejects RESEND campaign when recipients plus already-sent today exceed the daily limit", async () => {
+    Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+    mockDb.contact.count.mockResolvedValue(60);
+    mockDb.email.count.mockResolvedValue(41);
+
+    await expect(sendCampaign("campaign_1")).rejects.toThrow(
+      /exceeds the daily limit/,
+    );
+    expect(mockDb.campaign.update).not.toHaveBeenCalled();
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
+  it("counts today's (UTC) emails on a RESEND domain toward the daily limit (all emails, not just with resendEmailId)", async () => {
+    vi.useFakeTimers().setSystemTime(new Date("2026-12-11T10:00:00Z"));
+
+    try {
+      Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+      mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+      mockDb.contact.count.mockResolvedValue(5);
+      mockDb.email.count.mockResolvedValue(0);
+      mockDb.domain.findUnique.mockResolvedValue(domain);
+
+      await sendCampaign("campaign_1");
+
+      // For RESEND domains, we count ALL emails created today (not just those with resendEmailId)
+      expect(mockDb.email.count).toHaveBeenCalledWith({
+        where: {
+          domainId: 11,
+          createdAt: {
+            gte: new Date("2026-12-11T00:00:00Z"),
+            lt: new Date("2026-12-12T00:00:00Z"),
+          },
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("honors RESEND_DAILY_LIMIT and falls back to 100 when unparseable", async () => {
@@ -467,7 +530,59 @@ describe("sendCampaign / scheduleCampaign provider validation", () => {
 
     await expect(
       scheduleCampaign({ campaignId: "campaign_1", teamId: 7 }),
-    ).rejects.toThrow(/exceeds the Resend daily limit/);
+    ).rejects.toThrow(/exceeds the daily limit/);
     expect(mockDb.campaign.update).not.toHaveBeenCalled();
+  });
+
+  it("allows scheduling RESEND when recipients plus already-sent today is within the limit", async () => {
+    Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+    mockDb.contact.count.mockResolvedValue(50);
+    mockDb.email.count.mockResolvedValue(40);
+
+    await scheduleCampaign({ campaignId: "campaign_1", teamId: 7 });
+
+    expect(mockDb.campaign.update).toHaveBeenCalled();
+    expect(mockDb.email.count).toHaveBeenCalledWith({
+      where: {
+        domainId: 11,
+        createdAt: { gte: expect.any(Date), lt: expect.any(Date) },
+      },
+    });
+  });
+
+  it("counts all today's emails on RESEND domain, including those without resendEmailId", async () => {
+    // This is the "combined case": a RESEND domain with emails that have resendEmailId
+    // AND emails without (in-flight). All should count toward the daily limit.
+    Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+    mockDb.contact.count.mockResolvedValue(60);
+    mockDb.email.count.mockResolvedValue(30);
+
+    await sendCampaign("campaign_1");
+
+    // Should count ALL emails created today on this RESEND domain (not just with resendEmailId)
+    expect(mockDb.email.count).toHaveBeenCalledWith({
+      where: {
+        domainId: 11,
+        createdAt: { gte: expect.any(Date), lt: expect.any(Date) },
+      },
+    });
+    // 60 recipients + 30 already-sent = 90, under 100 limit
+    expect(mockDb.campaign.update).toHaveBeenCalled();
+    expect(mockQueueAdd).toHaveBeenCalled();
+  });
+
+  it("limits RESEND sends on a RESEND domain based on total today's emails", async () => {
+    Object.assign(domain, { provider: "RESEND", resendApiKey: "resend_key" });
+    mockDb.campaign.findUnique.mockResolvedValue(campaignWithDomain({ provider: "RESEND" }));
+    mockDb.contact.count.mockResolvedValue(70);
+    mockDb.email.count.mockResolvedValue(35); // 70 + 35 = 105 > 100 limit
+
+    await expect(sendCampaign("campaign_1")).rejects.toThrow(
+      /exceeds the daily limit/,
+    );
+    expect(mockDb.campaign.update).not.toHaveBeenCalled();
+    expect(mockQueueAdd).not.toHaveBeenCalled();
   });
 });

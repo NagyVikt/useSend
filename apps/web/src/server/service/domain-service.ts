@@ -961,18 +961,28 @@ async function deleteResendResources(domain: Domain) {
     return;
   }
   const apiKey = decryptSecret(domain.resendApiKey);
-  const ignoreNotFound = (error: unknown) => {
+
+  // Best-effort cleanup: log errors but continue with DB deletion.
+  // We don't want a revoked/rotated key (401/403) or Resend outage (5xx)
+  // to block the user from deleting their domain.
+  const logAndContinue = (error: unknown, resource: string) => {
     if (error instanceof ResendApiError && error.status === 404) {
+      // 404 means already gone, nothing to do
       return;
     }
-    throw error;
+    logger.warn(
+      { err: error, domainId: domain.id, resource },
+      "[DomainService]: Resend cleanup failed, continuing with DB deletion",
+    );
   };
 
   // Stored on the domain (not in Redis): losing it would orphan the webhook in Resend.
   const webhookId = domain.resendWebhookId;
 
   if (webhookId) {
-    await deleteResendWebhook(apiKey, webhookId).catch(ignoreNotFound);
+    await deleteResendWebhook(apiKey, webhookId).catch((error) =>
+      logAndContinue(error, "webhook"),
+    );
   } else {
     logger.warn(
       { domainId: domain.id },
@@ -980,8 +990,8 @@ async function deleteResendResources(domain: Domain) {
     );
   }
   if (domain.resendDomainId) {
-    await deleteResendDomain(apiKey, domain.resendDomainId).catch(
-      ignoreNotFound,
+    await deleteResendDomain(apiKey, domain.resendDomainId).catch((error) =>
+      logAndContinue(error, "domain"),
     );
   }
 }

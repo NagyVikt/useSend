@@ -59,7 +59,15 @@ export async function POST(
   }
 
   try {
-    await parseResendHook({ event, svixId, domainId: domain.id });
+    const result = await parseResendHook({
+      event,
+      svixId,
+      domainId: domain.id,
+    });
+    if (result === "retry") {
+      // The email row does not know this Resend id yet: let Resend redeliver.
+      return Response.json({ error: "Email not stored yet" }, { status: 503 });
+    }
   } catch (error) {
     logger.error({ error, domainId, svixId }, "Error parsing Resend hook");
     // 500 so Resend retries; the idempotency claim was released.

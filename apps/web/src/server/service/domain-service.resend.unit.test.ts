@@ -258,4 +258,84 @@ describe("domain-service Resend provider", () => {
     expect(m.deleteResendDomain).toHaveBeenCalledWith(KEY, "rd_1");
     expect(m.sesDeleteDomain).not.toHaveBeenCalled();
   });
+
+  it("continues DB deletion on 401 (revoked/rotated key) from Resend webhook delete", async () => {
+    m.db.domain.findUnique.mockResolvedValue(
+      resendDomain({ resendWebhookId: "wh_1" }),
+    );
+    m.deleteResendWebhook.mockRejectedValue(
+      new ResendApiError(401, "unauthorized", "invalid api key"),
+    );
+    m.deleteResendDomain.mockResolvedValue({});
+    (m.db as any).$transaction = vi.fn().mockResolvedValue([{}, {}]);
+    m.db.domain.delete.mockResolvedValue({});
+    (m.db as any).apiKey = { deleteMany: vi.fn() };
+
+    await deleteDomain(5);
+
+    expect(m.deleteResendWebhook).toHaveBeenCalledWith(KEY, "wh_1");
+    expect(m.deleteResendDomain).toHaveBeenCalledWith(KEY, "rd_1");
+    expect(m.db.domain.delete).toHaveBeenCalledWith({ where: { id: 5 } });
+    expect(m.sesDeleteDomain).not.toHaveBeenCalled();
+  });
+
+  it("continues DB deletion on 403 (forbidden) from Resend domain delete", async () => {
+    m.db.domain.findUnique.mockResolvedValue(
+      resendDomain({ resendWebhookId: "wh_1" }),
+    );
+    m.deleteResendWebhook.mockResolvedValue({});
+    m.deleteResendDomain.mockRejectedValue(
+      new ResendApiError(403, "forbidden", "access denied"),
+    );
+    (m.db as any).$transaction = vi.fn().mockResolvedValue([{}, {}]);
+    m.db.domain.delete.mockResolvedValue({});
+    (m.db as any).apiKey = { deleteMany: vi.fn() };
+
+    await deleteDomain(5);
+
+    expect(m.deleteResendWebhook).toHaveBeenCalledWith(KEY, "wh_1");
+    expect(m.deleteResendDomain).toHaveBeenCalledWith(KEY, "rd_1");
+    expect(m.db.domain.delete).toHaveBeenCalledWith({ where: { id: 5 } });
+    expect(m.sesDeleteDomain).not.toHaveBeenCalled();
+  });
+
+  it("continues DB deletion on 500 (Resend outage) from Resend domain delete", async () => {
+    m.db.domain.findUnique.mockResolvedValue(
+      resendDomain({ resendWebhookId: "wh_1" }),
+    );
+    m.deleteResendWebhook.mockResolvedValue({});
+    m.deleteResendDomain.mockRejectedValue(
+      new ResendApiError(500, "internal_server_error", "resend down"),
+    );
+    (m.db as any).$transaction = vi.fn().mockResolvedValue([{}, {}]);
+    m.db.domain.delete.mockResolvedValue({});
+    (m.db as any).apiKey = { deleteMany: vi.fn() };
+
+    await deleteDomain(5);
+
+    expect(m.deleteResendWebhook).toHaveBeenCalledWith(KEY, "wh_1");
+    expect(m.deleteResendDomain).toHaveBeenCalledWith(KEY, "rd_1");
+    expect(m.db.domain.delete).toHaveBeenCalledWith({ where: { id: 5 } });
+    expect(m.sesDeleteDomain).not.toHaveBeenCalled();
+  });
+
+  it("continues DB deletion on 503 (Resend unavailable) from Resend webhook delete", async () => {
+    m.db.domain.findUnique.mockResolvedValue(
+      resendDomain({ resendWebhookId: "wh_1" }),
+    );
+    m.deleteResendWebhook.mockRejectedValue(
+      new ResendApiError(503, "service_unavailable", "resend unavailable"),
+    );
+    m.deleteResendDomain.mockResolvedValue({});
+    (m.db as any).$transaction = vi.fn().mockResolvedValue([{}, {}]);
+    m.db.domain.delete.mockResolvedValue({});
+    (m.db as any).apiKey = { deleteMany: vi.fn() };
+
+    await deleteDomain(5);
+
+    expect(m.deleteResendWebhook).toHaveBeenCalledWith(KEY, "wh_1");
+    expect(m.deleteResendDomain).toHaveBeenCalledWith(KEY, "rd_1");
+    expect(m.db.domain.delete).toHaveBeenCalledWith({ where: { id: 5 } });
+    expect(m.sesDeleteDomain).not.toHaveBeenCalled();
+  });
 });

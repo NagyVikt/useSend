@@ -90,6 +90,46 @@ export function getResendDailyLimit(): number {
   return parsed;
 }
 
+/**
+ * Count emails already sent today (UTC day) on a Resend-configured domain.
+ * An email counts as sent via Resend when it has a `resendEmailId` (the Resend
+ * id is stored after send completes), or when it was created via a domain whose
+ * provider is RESEND (for in-flight emails whose Resend id hasn't arrived yet).
+ * Used so a campaign send can't push the domain over `RESEND_DAILY_LIMIT`.
+ */
+async function countResendEmailsSentToday(domainId: number, domain?: { provider: EmailProvider }): Promise<number> {
+  const todayStart = new Date();
+  todayStart.setUTCHours(0, 0, 0, 0);
+  const todayEnd = new Date(todayStart);
+  todayEnd.setUTCDate(todayEnd.getUTCDate() + 1);
+
+  // If domain info not provided, fetch it
+  const domainInfo = domain ?? (await db.domain.findUnique({
+    where: { id: domainId },
+    select: { provider: true },
+  }));
+
+  if (domainInfo?.provider !== "RESEND") {
+    // If domain is not RESEND, we only count emails with resendEmailId
+    return db.email.count({
+      where: {
+        domainId,
+        createdAt: { gte: todayStart, lt: todayEnd },
+        resendEmailId: { not: null },
+      },
+    });
+  }
+
+  // Domain is RESEND: count all emails created today via this domain
+  // This includes both emails with resendEmailId and those without (in-flight)
+  return db.email.count({
+    where: {
+      domainId,
+      createdAt: { gte: todayStart, lt: todayEnd },
+    },
+  });
+}
+
 type SendingDomain = {
   name: string;
   provider: EmailProvider;
@@ -442,9 +482,11 @@ export async function sendCampaign(id: string) {
   if (effectiveProvider === "RESEND") {
     const resendDailyLimit = getResendDailyLimit();
 
-    if (total > resendDailyLimit) {
+    const sentToday = await countResendEmailsSentToday(domain.id, { provider: domain.provider });
+
+    if (total + sentToday > resendDailyLimit) {
       throw new Error(
-        `Cannot send campaign via Resend: ${total} recipients exceeds the Resend daily limit of ${resendDailyLimit} emails/day. Use "useSend / SES" for larger lists, or reduce the recipient list.`,
+        `Cannot send campaign via Resend: ${total} recipients plus ${sentToday} already sent today via Resend exceeds the daily limit of ${resendDailyLimit} emails/day. Use "useSend / SES" for larger lists, or reduce the recipient list.`,
       );
     }
   }
@@ -554,11 +596,13 @@ export async function scheduleCampaign({
   if (effectiveProvider === "RESEND") {
     const resendDailyLimit = getResendDailyLimit();
 
-    if (total > resendDailyLimit) {
+    const sentToday = await countResendEmailsSentToday(domain.id, { provider: domain.provider });
+
+    if (total + sentToday > resendDailyLimit) {
       throw new UnsendApiError({
         code: "BAD_REQUEST",
         message:
-          `Cannot send campaign via Resend: ${total} recipients exceeds the Resend daily limit of ${resendDailyLimit} emails/day. ` +
+          `Cannot send campaign via Resend: ${total} recipients plus ${sentToday} already sent today via Resend exceeds the daily limit of ${resendDailyLimit} emails/day. ` +
           `Use "useSend / SES" for larger lists, or reduce the recipient list.`,
       });
     }
