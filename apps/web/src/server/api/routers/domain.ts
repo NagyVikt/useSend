@@ -1,9 +1,14 @@
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
+import { isPlatformAdmin } from "~/server/platform-admin";
+import { isSelfHosted } from "~/utils/common";
 
 import {
   createTRPCRouter,
+  teamAdminProcedure,
   teamProcedure,
   protectedProcedure,
+  domainAdminProcedure,
   domainProcedure,
 } from "~/server/api/trpc";
 import { db } from "~/server/db";
@@ -21,24 +26,50 @@ import {
   sesRegionSchema,
 } from "~/lib/zod/ses-setting-schema";
 
+// SES verification belongs to the AWS account, not the requesting team.
+function canImportExistingIdentity(
+  user: Parameters<typeof isPlatformAdmin>[0],
+  sesTenantId: string | null,
+) {
+  return isSelfHosted() && !sesTenantId && isPlatformAdmin(user);
+}
+
 export const domainRouter = createTRPCRouter({
   getAvailableRegions: protectedProcedure.query(async () => {
     const settings = await SesSettingsService.getAllSettings();
     return getValidSesRegions(settings.map((setting) => setting.region));
   }),
 
-  createDomain: teamProcedure
-    .input(z.object({ name: z.string(), region: sesRegionSchema }))
+  canImportExistingIdentity: teamProcedure.query(({ ctx }) =>
+    canImportExistingIdentity(ctx.session.user, ctx.team.sesTenantId),
+  ),
+
+  createDomain: teamAdminProcedure
+    .input(
+      z.object({
+        name: z.string(),
+        region: sesRegionSchema,
+        importExisting: z.boolean().optional(),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
+      if (
+        input.importExisting &&
+        !(await canImportExistingIdentity(ctx.session.user, ctx.team.sesTenantId))
+      ) {
+        throw new TRPCError({ code: "FORBIDDEN" });
+      }
+
       return createDomain(
         ctx.team.id,
         input.name,
         input.region,
-        ctx.team.sesTenantId ?? undefined
+        ctx.team.sesTenantId ?? undefined,
+        input.importExisting,
       );
     }),
 
-  startVerification: domainProcedure.mutation(async ({ ctx, input }) => {
+  startVerification: domainAdminProcedure.mutation(async ({ ctx, input }) => {
     await ctx.db.domain.update({
       where: { id: input.id },
       data: { isVerifying: true },
@@ -53,7 +84,7 @@ export const domainRouter = createTRPCRouter({
     return getDomain(input.id, ctx.team.id);
   }),
 
-  updateDomain: domainProcedure
+  updateDomain: domainAdminProcedure
     .input(
       z.object({
         clickTracking: z.boolean().optional(),
@@ -67,7 +98,7 @@ export const domainRouter = createTRPCRouter({
       });
     }),
 
-  deleteDomain: domainProcedure.mutation(async ({ input }) => {
+  deleteDomain: domainAdminProcedure.mutation(async ({ input }) => {
     await deleteDomain(input.id);
     return { success: true };
   }),

@@ -65,9 +65,17 @@ async function loadTeamTemplate(
     });
   }
 
+  let content;
+  try {
+    content = JSON.parse(template.content || "{}");
+  } catch {
+    // The API logs unhandled errors, and JSON.parse can quote template content.
+    throw new SyntaxError("Invalid template content JSON");
+  }
+
   return {
     subject: template.subject || "",
-    renderer: new EmailRenderer(JSON.parse(template.content || "{}")),
+    renderer: new EmailRenderer(content),
   };
 }
 
@@ -100,7 +108,16 @@ async function renderTemplate(
  Send transactional email
  */
 export async function sendEmail(
-  emailContent: EmailContent & { teamId: number; apiKeyId?: number }
+  emailContent: EmailContent & {
+    teamId: number;
+    apiKeyId?: number;
+    /**
+     * false keeps the html and text out of the stored email: they go to the
+     * send queue only. For system emails (sign-in codes, invites) that
+     * self-hosted sends under a team, so the team can't read them back.
+     */
+    storeBody?: boolean;
+  }
 ) {
   const {
     to,
@@ -119,6 +136,7 @@ export async function sendEmail(
     apiKeyId,
     inReplyToId,
     headers,
+    storeBody = true,
   } = emailContent;
   let subject = subjectFromApiCall;
   let html = htmlFromApiCall;
@@ -179,7 +197,7 @@ export async function sendEmail(
   if (filteredToEmails.length === 0) {
     logger.info(
       {
-        to,
+        toCount: toEmails.length,
         teamId,
       },
       "All TO recipients are suppressed. No emails to send."
@@ -194,8 +212,8 @@ export async function sendEmail(
         domainId: domain.id,
         latestStatus: "SUPPRESSED",
         apiId: apiKeyId,
-        text,
-        html,
+        text: storeBody ? text : undefined,
+        html: storeBody ? html : undefined,
         cc: ccEmails.length > 0 ? ccEmails : undefined,
         bcc: bccEmails.length > 0 ? bccEmails : undefined,
         inReplyToId,
@@ -220,8 +238,8 @@ export async function sendEmail(
   if (ccEmails.length > filteredCcEmails.length) {
     logger.info(
       {
-        originalCc: ccEmails,
-        filteredCc: filteredCcEmails,
+        originalCcCount: ccEmails.length,
+        suppressedCcCount: ccEmails.length - filteredCcEmails.length,
         teamId,
       },
       "Some CC recipients were suppressed and filtered out."
@@ -231,8 +249,8 @@ export async function sendEmail(
   if (bccEmails.length > filteredBccEmails.length) {
     logger.info(
       {
-        originalBcc: bccEmails,
-        filteredBcc: filteredBccEmails,
+        originalBccCount: bccEmails.length,
+        suppressedBccCount: bccEmails.length - filteredBccEmails.length,
         teamId,
       },
       "Some BCC recipients were suppressed and filtered out."
@@ -283,8 +301,8 @@ export async function sendEmail(
         : undefined,
       cc: filteredCcEmails.length > 0 ? filteredCcEmails : undefined,
       bcc: filteredBccEmails.length > 0 ? filteredBccEmails : undefined,
-      text,
-      html,
+      text: storeBody ? text : undefined,
+      html: storeBody ? html : undefined,
       teamId,
       domainId: domain.id,
       attachments: attachments ? JSON.stringify(attachments) : undefined,
@@ -303,7 +321,8 @@ export async function sendEmail(
       domain.region,
       true,
       undefined,
-      delay
+      delay,
+      storeBody ? undefined : { text, html }
     );
   } catch (error: any) {
     await db.emailEvent.create({
@@ -507,13 +526,6 @@ export async function sendBulkEmails(
           bcc: filteredBccEmails.length > 0 ? filteredBccEmails : undefined,
         },
         suppressed: hasSuppressedToEmails,
-        suppressedEmails: toEmails.filter((email) => suppressionResults[email]),
-        suppressedCcEmails: ccEmails.filter(
-          (email) => suppressionResults[email]
-        ),
-        suppressedBccEmails: bccEmails.filter(
-          (email) => suppressionResults[email]
-        ),
       };
     })
   );
@@ -527,10 +539,6 @@ export async function sendBulkEmails(
       {
         suppressedCount: suppressedEmailsInfo.length,
         totalCount: emailContents.length,
-        suppressedEmails: suppressedEmailsInfo.map((info) => ({
-          to: info.content.to,
-          suppressedAddresses: info.suppressedEmails,
-        })),
       },
       "Filtered suppressed emails from bulk send"
     );
@@ -746,9 +754,13 @@ export async function sendBulkEmails(
           delay,
           timestamp: Date.now(),
         });
-      } catch (error: any) {
+      } catch (error) {
         logger.error(
-          { err: error, to },
+          {
+            teamId,
+            originalIndex,
+            errorName: error instanceof Error ? error.name : "UnknownError",
+          },
           `Failed to create email record for recipient`
         );
         // Continue processing other emails

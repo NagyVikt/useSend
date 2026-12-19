@@ -1,6 +1,8 @@
 "use client";
 
 import { api } from "~/trpc/react";
+import { TeamAdminAction } from "~/components/team/TeamAdminAction";
+import { useTeam } from "~/providers/team-context";
 import { DomainStatus } from "@prisma/client";
 import {
   Breadcrumb,
@@ -98,8 +100,8 @@ export default function DomainItemPage({
                 />
               </div>
             </div>
-            <div className="flex gap-4">
-              <div>
+            <div className="flex items-center gap-4">
+              <TeamAdminAction resource="domains">
                 <Button variant="outline" onClick={handleVerify}>
                   {domainQuery.data?.isVerifying
                     ? "Verifying..."
@@ -107,7 +109,7 @@ export default function DomainItemPage({
                       ? "Verify again"
                       : "Verify domain"}
                 </Button>
-              </div>
+              </TeamAdminAction>
               {domainQuery.data ? (
                 <SendTestMail domain={domainQuery.data} />
               ) : null}
@@ -116,53 +118,59 @@ export default function DomainItemPage({
 
           <div className=" border rounded-lg p-4 shadow">
             <p className="font-semibold text-xl">DNS records</p>
-            <Table className="mt-2">
-              <TableHeader className="">
-                <TableRow className="">
-                  <TableHead className="rounded-tl-xl">Type</TableHead>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Content</TableHead>
-                  <TableHead className="">TTL</TableHead>
-                  <TableHead className="">Priority</TableHead>
-                  <TableHead className="rounded-tr-xl">Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {(domainQuery.data?.dnsRecords ?? []).map((record) => {
-                  const key = `${record.type}-${record.name}`;
-                  const valueClassName = record.name.includes("_domainkey")
-                    ? "w-[200px] overflow-hidden text-ellipsis"
-                    : "w-[200px] overflow-hidden text-ellipsis text-nowrap";
+            {domainQuery.data?.externalSesIdentity ? (
+              <p className="mt-2 text-sm text-muted-foreground">
+                This identity uses the DNS and signing settings already configured in Amazon SES.
+              </p>
+            ) : (
+              <Table className="mt-2">
+                <TableHeader className="">
+                  <TableRow className="">
+                    <TableHead className="rounded-tl-xl">Type</TableHead>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Content</TableHead>
+                    <TableHead className="">TTL</TableHead>
+                    <TableHead className="">Priority</TableHead>
+                    <TableHead className="rounded-tr-xl">Status</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {(domainQuery.data?.dnsRecords ?? []).map((record) => {
+                    const key = `${record.type}-${record.name}`;
+                    const valueClassName = record.name.includes("_domainkey")
+                      ? "w-[200px] overflow-hidden text-ellipsis"
+                      : "w-[200px] overflow-hidden text-ellipsis text-nowrap";
 
-                  return (
-                    <TableRow key={key}>
-                      <TableCell className="">{record.type}</TableCell>
-                      <TableCell>
-                        <div className="flex gap-2 items-center">
-                          {record.recommended ? (
-                            <span className="text-sm text-muted-foreground">
-                              (recommended)
-                            </span>
-                          ) : null}
-                          <TextWithCopyButton value={record.name} />
-                        </div>
-                      </TableCell>
-                      <TableCell className="">
-                        <TextWithCopyButton
-                          value={record.value}
-                          className={valueClassName}
-                        />
-                      </TableCell>
-                      <TableCell className="">{record.ttl}</TableCell>
-                      <TableCell className="">{record.priority ?? ""}</TableCell>
-                      <TableCell className="">
-                        <DnsVerificationStatus status={record.status} />
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                    return (
+                      <TableRow key={key}>
+                        <TableCell className="">{record.type}</TableCell>
+                        <TableCell>
+                          <div className="flex gap-2 items-center">
+                            {record.recommended ? (
+                              <span className="text-sm text-muted-foreground">
+                                (recommended)
+                              </span>
+                            ) : null}
+                            <TextWithCopyButton value={record.name} />
+                          </div>
+                        </TableCell>
+                        <TableCell className="">
+                          <TextWithCopyButton
+                            value={record.value}
+                            className={valueClassName}
+                          />
+                        </TableCell>
+                        <TableCell className="">{record.ttl}</TableCell>
+                        <TableCell className="">{record.priority ?? ""}</TableCell>
+                        <TableCell className="">
+                          <DnsVerificationStatus status={record.status} />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
           </div>
           {domainQuery.data ? (
             <DomainSettings domain={domainQuery.data} />
@@ -174,6 +182,7 @@ export default function DomainItemPage({
 }
 
 const DomainSettings: React.FC<{ domain: DomainResponse }> = ({ domain }) => {
+  const { currentIsAdmin } = useTeam();
   const updateDomain = api.domain.updateDomain.useMutation();
   const utils = api.useUtils();
 
@@ -216,6 +225,7 @@ const DomainSettings: React.FC<{ domain: DomainResponse }> = ({ domain }) => {
           Track any links in your emails content.{" "}
         </p>
         <Switch
+          disabled={!currentIsAdmin}
           checked={clickTracking}
           onCheckedChange={handleClickTrackingChange}
           className="data-[state=checked]:bg-success"
@@ -230,20 +240,23 @@ const DomainSettings: React.FC<{ domain: DomainResponse }> = ({ domain }) => {
           rate of your emails.
         </p>
         <Switch
+          disabled={!currentIsAdmin}
           checked={openTracking}
           onCheckedChange={handleOpenTrackingChange}
           className="data-[state=checked]:bg-success"
         />
       </div>
 
-      <div className="flex flex-col gap-2">
-        <p className="font-semibold text-lg text-destructive">Danger</p>
+      {currentIsAdmin && (
+        <div className="flex flex-col gap-2">
+          <p className="font-semibold text-lg text-destructive">Danger</p>
 
-        <p className="text-destructive text-sm font-semibold">
-          Deleting a domain will stop sending emails with this domain.
-        </p>
-        <DeleteDomain domain={domain} />
-      </div>
+          <p className="text-destructive text-sm font-semibold">
+            Deleting a domain will stop sending emails with this domain.
+          </p>
+          <DeleteDomain domain={domain} />
+        </div>
+      )}
     </div>
   );
 };

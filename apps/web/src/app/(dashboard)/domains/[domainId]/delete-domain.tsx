@@ -33,6 +33,9 @@ export const DeleteDomain: React.FC<{ domain: Domain }> = ({ domain }) => {
           toast.success(`Domain ${domain.name} deleted`);
           router.replace("/domains");
         },
+        onError: (error) => {
+          toast.error(`Failed to delete domain: ${error.message}`);
+        },
       },
     );
   }
@@ -44,6 +47,11 @@ export const DeleteDomain: React.FC<{ domain: Domain }> = ({ domain }) => {
       schema={domainSchema}
       isLoading={deleteDomainMutation.isPending}
       onConfirm={onDomainDelete}
+      descriptionBody={
+        domain.externalSesIdentity
+          ? `Remove ${domain.name} from useSend and revoke its domain-scoped API keys? The identity will remain in Amazon SES.`
+          : undefined
+      }
       trigger={
         <Button variant="destructive" className="w-[150px]" size="sm">
           Delete domain
